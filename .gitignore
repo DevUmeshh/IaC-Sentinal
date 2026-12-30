@@ -1,0 +1,59 @@
+# Terraform local state and binary files
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfstate.backup
+*.tfplan
+*.tfplan.json
+tfplan
+tfplan.json
+.terraform.lock.hcl
+
+# Environment & Secrets
+.env
+.env.*
+*.pem
+*.key
+credentials.json
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.coverage
+htmlcov/
+dist/
+build/
+*.egg-info/
+venv/
+.venv/
+env/
+
+# IDE & OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Agent & Documentation (local only)
+.agents/
+docs/
+.codex/
+.impeccable/
+
+# Local SQLite databases & logs
+logs/*.db
+logs/*.db-wal
+logs/*.db-shm
+logs/*.jsonl
+
+# Node / Next.js
+node_modules/
+.next/
+frontend/node_modules/
+frontend/.next/
+out/
+
+
+
