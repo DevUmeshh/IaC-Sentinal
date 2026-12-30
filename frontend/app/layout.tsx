@@ -1,24 +1,47 @@
 import type { Metadata } from "next";
-import { Suspense } from "react";
-import { Geist, Geist_Mono } from "next/font/google";
+import localFont from "next/font/local";
 import "./globals.css";
-import { Navbar } from "@/components/nav/Navbar";
+import { ThemeProvider } from "@/components/ThemeProvider";
+import { AppShell } from "@/components/nav/AppShell";
 
-const geistSans = Geist({
-  variable: "--font-geist-sans",
-  subsets: ["latin"],
+const ibmPlexSans = localFont({
+  src: [
+    { path: "./fonts/ibm-plex-sans-400.woff2", weight: "400", style: "normal" },
+    { path: "./fonts/ibm-plex-sans-500.woff2", weight: "500", style: "normal" },
+    { path: "./fonts/ibm-plex-sans-600.woff2", weight: "600", style: "normal" },
+    { path: "./fonts/ibm-plex-sans-700.woff2", weight: "700", style: "normal" },
+  ],
+  variable: "--font-ibm-plex-sans",
+  display: "swap",
 });
 
-const geistMono = Geist_Mono({
-  variable: "--font-geist-mono",
-  subsets: ["latin"],
+const ibmPlexMono = localFont({
+  src: [
+    { path: "./fonts/ibm-plex-mono-400.woff2", weight: "400", style: "normal" },
+    { path: "./fonts/ibm-plex-mono-500.woff2", weight: "500", style: "normal" },
+    { path: "./fonts/ibm-plex-mono-600.woff2", weight: "600", style: "normal" },
+  ],
+  variable: "--font-ibm-plex-mono",
+  display: "swap",
 });
 
 export const metadata: Metadata = {
-  title: "IaC Sentinal — AI-Assisted Terraform Drift Remediation Mission Control",
+  title: "IaC Sentinal — Terraform Drift Review Console",
   description:
-    "Tactical operations interface for monitoring infrastructure drift, synthesizing LLM remediation, executing isolated sandbox validation, and automated GitHub PR creation.",
+    "Detect Terraform infrastructure drift, review AI-suggested fixes alongside validation results, and approve changes via GitHub Pull Requests.",
 };
+
+const themeInitScript = `
+(function() {
+  try {
+    var saved = localStorage.getItem('iac-sentinal-theme');
+    var theme = (saved === 'dark' || saved === 'light') ? saved : 'light';
+    document.documentElement.setAttribute('data-theme', theme);
+  } catch (e) {
+    document.documentElement.setAttribute('data-theme', 'light');
+  }
+})();
+`;
 
 export default function RootLayout({
   children,
@@ -28,24 +51,17 @@ export default function RootLayout({
   return (
     <html
       lang="en"
-      className={`${geistSans.variable} ${geistMono.variable} min-h-[100dvh] antialiased bg-[#0a0a0a] text-[#eaeaea]`}
+      data-theme="light"
+      suppressHydrationWarning
+      className={`${ibmPlexSans.variable} ${ibmPlexMono.variable}`}
     >
-      <body className="min-h-[100dvh] flex flex-col tactical-grid">
-        <Suspense fallback={<div className="h-21 border-b border-white/[0.08] bg-[#0a0a0a]" />}>
-          <Navbar />
-        </Suspense>
-        <main className="flex-1 flex flex-col">{children}</main>
-
-        <footer className="border-t border-white/[0.08] bg-[#070707] py-3 px-6 text-center text-[11px] font-mono text-[#52525b] flex flex-col sm:flex-row items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <span className="w-1.5 h-1.5 bg-[#e61919]" />
-            <span>IAC SENTINAL TELEMETRY SYSTEM // SEC-LEVEL 4</span>
-          </div>
-          <div className="text-[#71717a]">
-            The LLM proposes. Terraform validates. A human engineer approves.
-          </div>
-          <div>EST. 2026 // DECLASSIFIED INFRASTRUCTURE DEFENSE</div>
-        </footer>
+      <head>
+        <script dangerouslySetInnerHTML={{ __html: themeInitScript }} />
+      </head>
+      <body>
+        <ThemeProvider>
+          <AppShell>{children}</AppShell>
+        </ThemeProvider>
       </body>
     </html>
   );

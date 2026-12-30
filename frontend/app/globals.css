@@ -1,113 +1,151 @@
 @import "tailwindcss";
 
+:root,
+[data-theme="light"] {
+  --bg-page: #f6f8fa;
+  --bg-surface: #ffffff;
+  --bg-subtle: #eef2f6;
+  --bg-hover: #f1f5f9;
+  --border-default: #d5dce4;
+  --border-strong: #b6c2cf;
+
+  --text-primary: #17212b;
+  --text-secondary: #52606d;
+  --text-muted: #5e6c79;
+
+  --action-primary: #1f5fbf;
+  --action-primary-hover: #184fa1;
+  --action-primary-fg: #ffffff;
+  --action-soft: #e8f0fc;
+
+  --status-sync: #1a7f4b;
+  --status-sync-bg: #eaf6ef;
+  --status-sync-border: #a7d9be;
+
+  --status-warning: #9a6200;
+  --status-warning-bg: #fdf5e4;
+  --status-warning-border: #ebd094;
+
+  --status-critical: #c0352b;
+  --status-critical-bg: #fdedec;
+  --status-critical-border: #eab3ae;
+
+  --status-neutral-bg: #eef2f6;
+  --status-neutral-border: #cbd4de;
+
+  --diff-add-bg: #e7f6ee;
+  --diff-add-text: #116238;
+  --diff-del-bg: #fcebe9;
+  --diff-del-text: #9c261e;
+  --diff-hunk-text: #1f5fbf;
+
+  --focus-ring: #1f5fbf;
+  --radius-control: 6px;
+  --radius-card: 8px;
+}
+
+[data-theme="dark"] {
+  --bg-page: #0d1117;
+  --bg-surface: #161b22;
+  --bg-subtle: #1c232d;
+  --bg-hover: #212936;
+  --border-default: #303844;
+  --border-strong: #465161;
+
+  --text-primary: #e6edf3;
+  --text-secondary: #a8b3c0;
+  --text-muted: #8b97a6;
+
+  --action-primary: #5b9bf0;
+  --action-primary-hover: #79aef5;
+  --action-primary-fg: #0d1117;
+  --action-soft: #17273d;
+
+  --status-sync: #47c583;
+  --status-sync-bg: #12281d;
+  --status-sync-border: #255c40;
+
+  --status-warning: #e5ad42;
+  --status-warning-bg: #2c2210;
+  --status-warning-border: #694d18;
+
+  --status-critical: #f2746b;
+  --status-critical-bg: #311715;
+  --status-critical-border: #6f2d28;
+
+  --status-neutral-bg: #212936;
+  --status-neutral-border: #3a4452;
+
+  --diff-add-bg: #122b1e;
+  --diff-add-text: #6ee0a4;
+  --diff-del-bg: #331715;
+  --diff-del-text: #f7928b;
+  --diff-hunk-text: #79b8ff;
+
+  --focus-ring: #79aef5;
+}
+
 @layer base {
-  :root {
-    --bg-void: #0a0a0a;
-    --bg-surface: #141414;
-    --bg-surface-elevated: #1a1a1a;
-    --border-wire: rgba(255, 255, 255, 0.08);
-    --border-wire-strong: rgba(255, 255, 255, 0.16);
+  html {
+    font-size: 15px;
+    background-color: var(--bg-page);
+    color: var(--text-primary);
+    scroll-behavior: smooth;
+  }
 
-    --text-primary: #eaeaea;
-    --text-secondary: #888891;
-    --text-tertiary: #52525b;
-
-    --accent-hazard: #e61919;
-    --accent-hazard-glow: rgba(230, 25, 25, 0.25);
-    --accent-terminal: #22c55e;
-    --accent-amber: #f59e0b;
-    --accent-blue: #3b82f6;
+  /* Keep text comfortably readable on 4K displays without shrinking */
+  @media (min-width: 2400px) {
+    html {
+      font-size: 18px;
+    }
   }
 
   body {
-    background-color: var(--bg-void);
+    background-color: var(--bg-page);
     color: var(--text-primary);
-    font-family: var(--font-geist-sans), -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    font-family: var(--font-ibm-plex-sans), -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
     min-height: 100dvh;
     margin: 0;
+    line-height: 1.5;
     overflow-x: hidden;
   }
-}
 
-/* Tactical Grid & Telemetry Matrix background */
-.tactical-grid {
-  background-image: 
-    linear-gradient(to right, rgba(255, 255, 255, 0.03) 1px, transparent 1px),
-    linear-gradient(to bottom, rgba(255, 255, 255, 0.03) 1px, transparent 1px);
-  background-size: 32px 32px;
-}
-
-.tactical-radar {
-  background: radial-gradient(circle at 50% 0%, rgba(230, 25, 25, 0.07) 0%, transparent 60%);
-}
-
-/* Monospace data styling */
-.font-mono-data {
-  font-family: var(--font-geist-mono), ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-}
-
-/* Tactical brutalist border compartment */
-.tactical-panel {
-  background-color: var(--bg-surface);
-  border: 1px solid var(--border-wire);
-  border-radius: 0px !important;
-  position: relative;
-}
-
-.tactical-panel:hover {
-  border-color: var(--border-wire-strong);
-}
-
-/* Beacon pulse */
-@keyframes beacon-pulse {
-  0% {
-    transform: scale(0.95);
-    box-shadow: 0 0 0 0 rgba(230, 25, 25, 0.7);
+  code,
+  pre,
+  .font-code {
+    font-family: var(--font-ibm-plex-mono), ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   }
-  70% {
-    transform: scale(1);
-    box-shadow: 0 0 0 8px rgba(230, 25, 25, 0);
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
   }
-  100% {
-    transform: scale(0.95);
-    box-shadow: 0 0 0 0 rgba(230, 25, 25, 0);
+
+  *:focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 2px;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+      scroll-behavior: auto !important;
+    }
   }
 }
 
-.beacon-hazard {
-  animation: beacon-pulse 2s infinite cubic-bezier(0.4, 0, 0.6, 1);
-}
-
-@keyframes beacon-pulse-green {
-  0% {
-    transform: scale(0.95);
-    box-shadow: 0 0 0 0 rgba(34, 197, 94, 0.7);
-  }
-  70% {
-    transform: scale(1);
-    box-shadow: 0 0 0 8px rgba(34, 197, 94, 0);
-  }
-  100% {
-    transform: scale(0.95);
-    box-shadow: 0 0 0 0 rgba(34, 197, 94, 0);
-  }
-}
-
-.beacon-green {
-  animation: beacon-pulse-green 2s infinite cubic-bezier(0.4, 0, 0.6, 1);
-}
-
-/* Custom scrollbars */
+/* Subtle custom scrollbars for code panes */
 ::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+  width: 8px;
+  height: 8px;
 }
 ::-webkit-scrollbar-track {
-  background: #0a0a0a;
+  background: var(--bg-page);
 }
 ::-webkit-scrollbar-thumb {
-  background: #27272a;
-}
-::-webkit-scrollbar-thumb:hover {
-  background: #3f3f46;
+  background: var(--border-strong);
+  border-radius: 4px;
 }

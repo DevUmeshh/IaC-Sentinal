@@ -1,12 +1,24 @@
 import React from "react";
-import { RiskLevel } from "@/lib/types";
+import {
+  AlertCircle,
+  AlertTriangle,
+  CheckCircle2,
+  Clock,
+  Info,
+  MinusCircle,
+  ShieldAlert,
+} from "lucide-react";
+import { clsx } from "clsx";
+import type { RiskLevel } from "@/lib/types";
+import { formatRiskLabel, formatStatusLabel } from "@/lib/format";
 
 interface BadgeProps {
-  children: React.ReactNode;
-  variant?: "risk" | "action" | "status" | "mono";
+  children?: React.ReactNode;
+  variant?: "risk" | "status" | "neutral";
   risk?: RiskLevel;
   status?: string;
   size?: "sm" | "md";
+  className?: string;
 }
 
 export function Badge({
@@ -15,61 +27,91 @@ export function Badge({
   risk,
   status,
   size = "sm",
+  className,
 }: BadgeProps) {
-  let colorClasses = "bg-[#1f1f23] text-[#a1a1aa] border-white/10";
+  let colors =
+    "bg-[var(--status-neutral-bg)] text-[var(--text-secondary)] border-[var(--status-neutral-border)]";
+  let icon: React.ReactNode = null;
+  let label: React.ReactNode = children;
 
   if (variant === "risk" && risk) {
+    label = children ?? formatRiskLabel(risk);
     switch (risk) {
       case "CRITICAL":
-        colorClasses = "bg-[#e61919]/15 text-[#ff4d4d] border-[#e61919]/40";
+        colors =
+          "bg-[var(--status-critical-bg)] text-[var(--status-critical)] border-[var(--status-critical-border)]";
+        icon = <ShieldAlert className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />;
         break;
       case "HIGH":
-        colorClasses = "bg-[#f97316]/15 text-[#fb923c] border-[#f97316]/40";
+        colors =
+          "bg-[var(--status-critical-bg)] text-[var(--status-critical)] border-[var(--status-critical-border)]";
+        icon = <AlertTriangle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />;
         break;
       case "MEDIUM":
-        colorClasses = "bg-[#f59e0b]/15 text-[#fcd34d] border-[#f59e0b]/40";
+        colors =
+          "bg-[var(--status-warning-bg)] text-[var(--status-warning)] border-[var(--status-warning-border)]";
+        icon = <AlertCircle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />;
         break;
       case "LOW":
-        colorClasses = "bg-[#22c55e]/15 text-[#4ade80] border-[#22c55e]/40";
+        colors =
+          "bg-[var(--status-sync-bg)] text-[var(--status-sync)] border-[var(--status-sync-border)]";
+        icon = <CheckCircle2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />;
         break;
     }
   } else if (status) {
+    label = children ?? formatStatusLabel(status);
     switch (status.toUpperCase()) {
       case "SUCCESS":
       case "COMPLETED":
-        colorClasses = "bg-[#22c55e]/15 text-[#4ade80] border-[#22c55e]/40";
+      case "NO_DRIFT":
+      case "PASS":
+        colors =
+          "bg-[var(--status-sync-bg)] text-[var(--status-sync)] border-[var(--status-sync-border)]";
+        icon = <CheckCircle2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />;
         break;
       case "FAILED":
       case "UNSAFE":
-        colorClasses = "bg-[#e61919]/15 text-[#ff4d4d] border-[#e61919]/40";
-        break;
-      case "RUNNING":
-        colorClasses = "bg-[#3b82f6]/15 text-[#60a5fa] border-[#3b82f6]/40 animate-pulse";
-        break;
-      case "NO_DRIFT":
-        colorClasses = "bg-[#10b981]/15 text-[#34d399] border-[#10b981]/40";
+      case "FAIL":
+        colors =
+          "bg-[var(--status-critical-bg)] text-[var(--status-critical)] border-[var(--status-critical-border)]";
+        icon = <AlertCircle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />;
         break;
       case "QUARANTINED":
       case "BLOCKED":
-        colorClasses = "bg-[#f59e0b]/15 text-[#fbbf24] border-[#f59e0b]/40";
+      case "NEEDS_HUMAN_REVIEW":
+        colors =
+          "bg-[var(--status-warning-bg)] text-[var(--status-warning)] border-[var(--status-warning-border)]";
+        icon = <AlertTriangle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />;
+        break;
+      case "RUNNING":
+      case "QUEUED":
+        colors =
+          "bg-[var(--action-soft)] text-[var(--action-primary)] border-[var(--border-strong)]";
+        icon = <Clock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />;
         break;
       case "SKIPPED":
-        colorClasses = "bg-[#71717a]/15 text-[#a1a1aa] border-white/10";
+      case "NOT_RUN":
+        colors =
+          "bg-[var(--status-neutral-bg)] text-[var(--text-secondary)] border-[var(--status-neutral-border)]";
+        icon = <MinusCircle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />;
+        break;
+      default:
+        icon = <Info className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />;
         break;
     }
   }
 
-  const sizeClasses =
-    size === "sm"
-      ? "text-[10px] px-2 py-0.5"
-      : "text-xs px-2.5 py-1";
-
   return (
     <span
-      className={`inline-flex items-center gap-1.5 font-mono uppercase tracking-[0.1em] font-medium border ${sizeClasses} ${colorClasses} select-none`}
-      style={{ borderRadius: "0px" }}
+      className={clsx(
+        "inline-flex items-center gap-1.5 font-medium border rounded-[6px] whitespace-nowrap",
+        size === "sm" ? "text-xs px-2 py-0.5" : "text-sm px-2.5 py-1",
+        colors,
+        className
+      )}
     >
-      {children}
+      {icon}
+      <span>{label}</span>
     </span>
   );
 }

@@ -1,754 +1,569 @@
 "use client";
 
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import {
-  Activity,
   AlertTriangle,
   ArrowRight,
   CheckCircle2,
-  Clock,
-  Cloud,
   ExternalLink,
-  Flame,
   GitPullRequest,
-  Layers,
   Play,
-  RefreshCw,
   ShieldAlert,
-  Terminal,
 } from "lucide-react";
 import { Badge } from "@/components/ui/Badge";
-import { StatusDot } from "@/components/ui/StatusDot";
+import { ButtonLink } from "@/components/ui/Button";
+import { Card, CardHeader, TableContainer } from "@/components/ui/Card";
+import { CodeVsCloud } from "@/components/ui/CodeVsCloud";
+import { EmptyState } from "@/components/ui/EmptyState";
+import { ErrorState } from "@/components/ui/ErrorState";
+import { Skeleton, TableSkeleton } from "@/components/ui/Skeleton";
+import { fetchReports } from "@/lib/api";
 import {
-  fetchReports,
-  fetchStats,
-  fetchFixtures,
-  fetchReport,
-  triggerPipelineRun,
-  triggerTargetScan,
-} from "@/lib/api";
-import {
-  PipelineRunRecord,
-  SystemStats,
-  FixtureInfo,
-  ResourceDrift,
-} from "@/lib/types";
+  formatActionLabel,
+  formatDiffValue,
+  formatRelativeTime,
+  formatTimestamp,
+} from "@/lib/format";
+import type { PipelineRunRecord } from "@/lib/types";
 
-interface DriftedResourceWithRun extends ResourceDrift {
-  runId: string;
-}
-
-const DEFAULT_FIXTURES = [
-  { name: "update_plan.json", label: "S3 Bucket Attribute Drift", risk: "LOW" as const },
-  { name: "replace_plan.json", label: "RDS Security Group Replacement", risk: "CRITICAL" as const },
-  { name: "multiple_changes_plan.json", label: "Multi-Service Production Drift", risk: "HIGH" as const },
-  { name: "delete_plan.json", label: "IAM Role Unauthorized Deletion", risk: "CRITICAL" as const },
-  { name: "no_drift_plan.json", label: "Clean Synchronized State", risk: "LOW" as const },
-];
-
-function inferFixtureRisk(filename: string, description: string): "LOW" | "MEDIUM" | "HIGH" | "CRITICAL" {
-  const text = `${filename} ${description}`.toLowerCase();
-  if (text.includes("critical") || text.includes("delete") || text.includes("replace")) return "CRITICAL";
-  if (text.includes("high") || text.includes("multiple")) return "HIGH";
-  if (text.includes("medium")) return "MEDIUM";
-  return "LOW";
-}
-
-export default function DashboardPage() {
-  const [stats, setStats] = useState<SystemStats | null>(null);
+export default function OverviewPage() {
   const [reports, setReports] = useState<PipelineRunRecord[]>([]);
-  const [fixtures, setFixtures] = useState<FixtureInfo[]>([]);
   const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState<string | null>(null);
-  const [refreshing, setRefreshing] = useState(false);
-  const [selectedFixture, setSelectedFixture] = useState<string>("update_plan.json");
-  const [quickRunning, setQuickRunning] = useState(false);
-  const [liveScanRunning, setLiveScanRunning] = useState(false);
-  const [quickMessage, setQuickMessage] = useState<string | null>(null);
-  const [quickRunId, setQuickRunId] = useState<string | null>(null);
-  const [quickResultRun, setQuickResultRun] = useState<PipelineRunRecord | null>(null);
-  const quickPollRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const [error, setError] = useState<string | null>(null);
 
-  const loadData = async () => {
+  const loadReports = useCallback(async () => {
     try {
-      const [statsData, reportsData, fixturesData] = await Promise.all([
-        fetchStats(),
-        fetchReports(),
-        fetchFixtures(),
-      ]);
-      setStats(statsData);
-      setReports(reportsData);
-      setFixtures(fixturesData);
-      setLoadError(null);
-    } catch (err: any) {
-      setLoadError(err?.message || "Unable to reach telemetry backend.");
+      const data = await fetchReports();
+      setReports(data);
+      setError(null);
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Could not load scan results."
+      );
     } finally {
       setLoading(false);
-      setRefreshing(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
-    loadData();
-    const interval = setInterval(loadData, 12000);
-    return () => {
-      clearInterval(interval);
-      if (quickPollRef.current) {
-        clearInterval(quickPollRef.current);
-        quickPollRef.current = null;
+    let active = true;
+    const run = async () => {
+      try {
+        const data = await fetchReports();
+        if (active) {
+          setReports(data);
+          setError(null);
+        }
+      } catch (err) {
+        if (active) {
+          setError(
+            err instanceof Error ? err.message : "Could not load scan results."
+          );
+        }
+      } finally {
+        if (active) setLoading(false);
       }
+    };
+    run();
+    const timer = setInterval(run, 15000);
+    return () => {
+      active = false;
+      clearInterval(timer);
     };
   }, []);
 
-  const pollQuickRun = (runId: string, maxAttempts: number) => {
-    if (quickPollRef.current) {
-      clearInterval(quickPollRef.current);
-      quickPollRef.current = null;
-    }
-    let attempts = 0;
-    quickPollRef.current = setInterval(async () => {
-      attempts += 1;
-      try {
-        const updated = await fetchReport(runId);
-        if (
-          ["SUCCESS", "FAILED", "NO_DRIFT", "QUARANTINED", "BLOCKED"].includes(updated.status) ||
-          attempts >= maxAttempts
-        ) {
-          if (quickPollRef.current) {
-            clearInterval(quickPollRef.current);
-            quickPollRef.current = null;
-          }
-          setQuickRunning(false);
-          setLiveScanRunning(false);
-          setQuickResultRun(updated);
-          setQuickMessage(
-            updated.status === "FAILED" && updated.error
-              ? `Run [${runId}] FAILED: ${updated.error}`
-              : `Run [${runId}] finished with status: ${updated.status}`
-          );
-          loadData();
-        }
-      } catch {
-        if (attempts >= maxAttempts) {
-          if (quickPollRef.current) {
-            clearInterval(quickPollRef.current);
-            quickPollRef.current = null;
-          }
-          setQuickRunning(false);
-          setLiveScanRunning(false);
-          loadData();
-        }
-      }
-    }, 1500);
-  };
+  // Use the latest completed/finished run as the CURRENT state (do NOT mix old runs)
+  const latestRun =
+    reports.find((r) =>
+      ["SUCCESS", "NO_DRIFT", "QUARANTINED", "BLOCKED", "NEEDS_HUMAN_REVIEW", "FAILED"].includes(
+        r.status
+      )
+    ) || reports[0];
 
-  const handleQuickRun = async (fixtureName: string) => {
-    setQuickRunning(true);
-    setLiveScanRunning(false);
-    setQuickRunId(null);
-    setQuickResultRun(null);
-    setQuickMessage(`Deploying IaC Sentinal 6-stage telemetry for ${fixtureName}...`);
-    try {
-      const run = await triggerPipelineRun({
-        fixture_name: fixtureName,
-        llm_provider: "mock",
-        dry_run: true,
-      });
-      setQuickRunId(run.id);
-      setQuickMessage(`Pipeline run initiated: [${run.id}]. Executing stages...`);
-      pollQuickRun(run.id, 15);
-    } catch (err: any) {
-      setQuickMessage(`Error: ${err.message}`);
-      setQuickRunning(false);
-    }
-  };
+  const latestResources = latestRun?.drift_report?.resources || [];
+  const latestDriftCount = latestRun?.drift_report?.total_resources_drifted || 0;
+  const latestHasDrift = Boolean(latestRun?.drift_report?.has_drift);
 
-  const handleQuickLiveScan = async () => {
-    setQuickRunning(true);
-    setLiveScanRunning(true);
-    setQuickRunId(null);
-    setQuickResultRun(null);
-    setQuickMessage("Scanning live AWS VaultDrop infrastructure (DevRushi-engg/vaultdrop)...");
-    try {
-      const run = await triggerTargetScan({
-        target_repo: "DevRushi-engg/vaultdrop",
-        target_branch: "main",
-        terraform_dir: "/home/rushi/Desktop/vaultdrop-saas/terraform",
-        llm_provider: "mock",
-        dry_run: false,
-      });
-      setQuickRunId(run.id);
-      setQuickMessage(`Live AWS scan initiated: [${run.id}]. Running terraform plan & remediation...`);
-      pollQuickRun(run.id, 40);
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : "Live scan failed";
-      setQuickMessage(`Live Scan Error: ${msg}`);
-      setQuickRunning(false);
-      setLiveScanRunning(false);
-    }
-  };
-
-  // Extract latest drifted resources
-  const latestRun = reports[0];
-  const hasDrift = !loading && Boolean(latestRun?.drift_report?.has_drift);
-  const driftedResources: DriftedResourceWithRun[] = reports
-    .flatMap((r) =>
-      r.drift_report?.resources
-        ? r.drift_report.resources.map((res) => ({ ...res, runId: r.id }))
-        : []
-    )
-    .slice(0, 8);
-
-  const criticalViolations = reports.filter(
-    (r) => r.drift_report?.overall_risk === "CRITICAL"
-  ).length;
-  const totalDriftedFallback = reports.reduce(
-    (acc, r) => acc + (r.drift_report?.total_resources_drifted || 0),
-    0
+  const pendingApprovals = reports.filter(
+    (r) =>
+      r.status === "QUARANTINED" ||
+      r.status === "BLOCKED" ||
+      r.status === "NEEDS_HUMAN_REVIEW" ||
+      (r.status === "SUCCESS" && r.pr_result?.action === "CREATED_PR")
   );
-  const launchFixtures =
-    fixtures.length > 0
-      ? fixtures.map((f) => ({
-          name: f.filename,
-          label: f.description,
-          risk: inferFixtureRisk(f.filename, f.description),
-        }))
-      : DEFAULT_FIXTURES;
+  const quarantinedCount = reports.filter(
+    (r) => r.status === "QUARANTINED" || r.status === "BLOCKED"
+  ).length;
+  const needsReviewCount = reports.filter(
+    (r) => r.status === "NEEDS_HUMAN_REVIEW"
+  ).length;
+  const openPrCount = reports.filter(
+    (r) => r.pr_result?.action === "CREATED_PR"
+  ).length;
+
+  const statusHeadline = () => {
+    if (loading) return "Checking latest scan…";
+    if (error && reports.length === 0) return "Unable to load infrastructure status";
+    if (!latestRun) return "No scans have been run yet";
+    if (latestRun.status === "FAILED") {
+      return `Latest scan failed (${latestRun.plan_name})`;
+    }
+    if (!latestHasDrift) {
+      return "All checked resources match your Terraform code";
+    }
+    if (latestDriftCount === 1) {
+      return "1 resource differs from your code";
+    }
+    return `${latestDriftCount} resources differ from your code`;
+  };
+
+  const statusTone =
+    loading || !latestRun
+      ? "neutral"
+      : latestRun.status === "FAILED" ||
+        latestRun.drift_report?.overall_risk === "CRITICAL" ||
+        latestRun.drift_report?.overall_risk === "HIGH"
+      ? "critical"
+      : latestHasDrift
+      ? "warning"
+      : "sync";
+
+  const bannerClasses =
+    statusTone === "critical"
+      ? "border-[var(--status-critical-border)] bg-[var(--status-critical-bg)]"
+      : statusTone === "warning"
+      ? "border-[var(--status-warning-border)] bg-[var(--status-warning-bg)]"
+      : statusTone === "sync"
+      ? "border-[var(--status-sync-border)] bg-[var(--status-sync-bg)]"
+      : "border-[var(--border-default)] bg-[var(--bg-surface)]";
 
   return (
-    <div className="flex-1 space-y-6 p-4 lg:p-8 max-w-[1600px] w-full mx-auto">
-      {/* Top Banner / System Status Beacon */}
-      <div
-        className={`tactical-panel p-4 border-l-4 ${
-          loading
-            ? "border-l-[#3b82f6] bg-[#0c121e]"
-            : hasDrift
-            ? "border-l-[#e61919] bg-[#140a0a]"
-            : "border-l-[#22c55e] bg-[#0a140a]"
-        } flex flex-col md:flex-row items-start md:items-center justify-between gap-4`}
-      >
-        <div className="flex items-center gap-3.5">
-          <div className="relative">
-            <StatusDot
-              color={loading ? "blue" : hasDrift ? "red" : "green"}
-              size="lg"
-              pulse={true}
-            />
-          </div>
-          <div>
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="font-mono text-xs tracking-[0.2em] uppercase font-bold text-white">
-                {loading
-                  ? "TELEMETRY STATUS: SYNCING LIVE AUDIT STREAM..."
-                  : hasDrift
-                  ? "TELEMETRY STATUS: OUT-OF-BAND DRIFT DETECTED"
-                  : "TELEMETRY STATUS: ALL LIVE ASSETS SYNCHRONIZED"}
-              </span>
-              <span className="text-[10px] font-mono px-1.5 py-0.5 bg-white/10 text-white/70">
-                ACTIVE RECONCILIATION
-              </span>
-            </div>
-            <p className="text-xs text-[#888891] mt-0.5 font-mono">
-              {loading
-                ? "Querying IaC Sentinal API for latest infrastructure drift telemetry..."
-                : hasDrift
-                ? "Live cloud configurations differ from version-controlled desired state. Reconcile with human-in-the-loop validation."
-                : "Zero discrepancies identified between current Git Terraform manifests and live infrastructure."}
-            </p>
-          </div>
+    <div className="space-y-6">
+      {/* Page Header: title + one primary action */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-semibold tracking-tight text-[var(--text-primary)]">
+            Overview
+          </h1>
+          <p className="text-sm text-[var(--text-secondary)] mt-0.5">
+            Current drift status from the most recent scan and items awaiting human approval.
+          </p>
         </div>
-
-        <div className="flex items-center gap-3">
-          <button
-            onClick={() => {
-              setRefreshing(true);
-              loadData();
-            }}
-            disabled={refreshing}
-            className="flex items-center gap-1.5 px-3 py-1.5 bg-[#1a1a1a] hover:bg-[#222222] border border-white/10 text-xs font-mono text-[#a1a1aa] hover:text-white transition-colors"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? "animate-spin" : ""}`} />
-            <span>SYNC TELEMETRY</span>
-          </button>
-          <Link
-            href="/pipeline"
-            className="flex items-center gap-1.5 px-3.5 py-1.5 bg-[#e61919] hover:bg-[#c91414] text-white text-xs font-mono font-semibold tracking-wider transition-colors shadow-[0_0_15px_rgba(230,25,25,0.3)]"
-          >
-            <Play className="w-3.5 h-3.5" />
-            <span>TRIGGER RECONCILIATION</span>
-          </Link>
-        </div>
+        <ButtonLink href="/pipeline" variant="primary" size="md">
+          <Play className="w-4 h-4" aria-hidden="true" />
+          Run scan
+        </ButtonLink>
       </div>
 
-      {loadError && (
-        <div className="tactical-panel p-3 border-l-4 border-l-[#f59e0b] bg-[#1a1409] font-mono text-xs text-[#fcd34d] flex items-center justify-between gap-3">
-          <span>
-            <strong>TELEMETRY WARNING:</strong> {loadError} Showing cached or empty state.
-          </span>
-          <button
-            type="button"
-            onClick={() => {
-              setRefreshing(true);
-              loadData();
-            }}
-            className="px-2.5 py-1 bg-[#f59e0b]/20 border border-[#f59e0b]/40 text-white text-[10px] uppercase hover:bg-[#f59e0b]/30"
-          >
-            RETRY
-          </button>
-        </div>
+      {error && (
+        <ErrorState
+          offline
+          message={error}
+          onRetry={() => {
+            setLoading(true);
+            loadReports();
+          }}
+        />
       )}
 
-      {/* Bento Grid: Telemetry Metrics */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        {/* Metric 1 */}
-        <div className="tactical-panel p-5">
-          <div className="flex items-center justify-between text-xs font-mono text-[#71717a] tracking-wider uppercase">
-            <span>AUDITS EXECUTED</span>
-            <Activity className="w-4 h-4 text-[#71717a]" />
-          </div>
-          <div className="mt-3 font-mono text-3xl font-bold tracking-tight text-white">
-            {loading ? "—" : stats ? stats.total_runs : reports.length}
-          </div>
-          <div className="mt-2 flex items-center gap-1.5 text-[11px] font-mono text-[#888891]">
-            <Clock className="w-3 h-3 text-[#22c55e]" />
-            <span>Continuous drift detection active</span>
-          </div>
-        </div>
+      {/* Plain-English Status Summary Banner */}
+      <section
+        aria-label="Current drift status"
+        className={`rounded-[8px] border px-5 py-4 flex flex-col md:flex-row md:items-center justify-between gap-4 ${bannerClasses}`}
+      >
+        <div className="flex items-start gap-3">
+          {statusTone === "sync" ? (
+            <CheckCircle2
+              className="w-5 h-5 text-[var(--status-sync)] shrink-0 mt-0.5"
+              aria-hidden="true"
+            />
+          ) : statusTone === "critical" ? (
+            <ShieldAlert
+              className="w-5 h-5 text-[var(--status-critical)] shrink-0 mt-0.5"
+              aria-hidden="true"
+            />
+          ) : statusTone === "warning" ? (
+            <AlertTriangle
+              className="w-5 h-5 text-[var(--status-warning)] shrink-0 mt-0.5"
+              aria-hidden="true"
+            />
+          ) : null}
 
-        {/* Metric 2 */}
-        <div className="tactical-panel p-5">
-          <div className="flex items-center justify-between text-xs font-mono text-[#71717a] tracking-wider uppercase">
-            <span>DRIFTED ASSETS</span>
-            <Flame className="w-4 h-4 text-[#f59e0b]" />
-          </div>
-          <div className="mt-3 font-mono text-3xl font-bold tracking-tight text-[#f59e0b]">
-            {loading ? "—" : stats ? stats.total_drift_detected : totalDriftedFallback}
-          </div>
-          <div className="mt-2 flex items-center gap-1.5 text-[11px] font-mono text-[#888891]">
-            <span className="w-1.5 h-1.5 bg-[#f59e0b]" />
-            <span>Live cloud state divergent from Git</span>
-          </div>
-        </div>
-
-        {/* Metric 3 */}
-        <div className="tactical-panel p-5 border-t-2 border-t-[#e61919]">
-          <div className="flex items-center justify-between text-xs font-mono text-[#71717a] tracking-wider uppercase">
-            <span>CRITICAL BLOCKS</span>
-            <AlertTriangle className="w-4 h-4 text-[#e61919]" />
-          </div>
-          <div className="mt-3 font-mono text-3xl font-bold tracking-tight text-[#e61919]">
-            {loading ? "—" : stats ? stats.critical_risks : criticalViolations}
-          </div>
-          <div className="mt-2 flex items-center gap-1.5 text-[11px] font-mono text-[#ff6666]">
-            <span className="w-1.5 h-1.5 bg-[#e61919] animate-pulse" />
-            <span>Destructive drops quarantined</span>
-          </div>
-        </div>
-
-        {/* Metric 4 */}
-        <div className="tactical-panel p-5">
-          <div className="flex items-center justify-between text-xs font-mono text-[#71717a] tracking-wider uppercase">
-            <span>SYNTHESIZED PRS</span>
-            <GitPullRequest className="w-4 h-4 text-[#22c55e]" />
-          </div>
-          <div className="mt-3 font-mono text-3xl font-bold tracking-tight text-[#22c55e]">
-            {loading ? "—" : stats ? stats.prs_generated : reports.filter((r) => r.pr_result).length}
-          </div>
-          <div className="mt-2 flex items-center gap-1.5 text-[11px] font-mono text-[#888891]">
-            <CheckCircle2 className="w-3 h-3 text-[#22c55e]" />
-            <span>Human-approved pull requests</span>
-          </div>
-        </div>
-      </div>
-
-      {/* Main Grid: Telemetry Stream + Quick Runner */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        {/* Left Column: Live Drift Telemetry Stream (8 cols) */}
-        <div className="lg:col-span-8 space-y-6">
-          <div className="tactical-panel">
-            {/* Header */}
-            <div className="p-4 border-b border-white/[0.08] flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <ShieldAlert className="w-4 h-4 text-[#e61919]" />
-                <h2 className="text-xs font-mono font-bold tracking-[0.15em] uppercase text-white">
-                  DETECTED INFRASTRUCTURE DISCREPANCIES
-                </h2>
-              </div>
-              <span className="text-[10px] font-mono text-[#71717a]">
-                REAL-TIME AUDIT STREAM
-              </span>
+          <div className="space-y-1">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <p className="text-base font-semibold text-[var(--text-primary)]">
+                {statusHeadline()}
+              </p>
+              {latestRun?.drift_report && latestHasDrift && (
+                <Badge
+                  variant="risk"
+                  risk={latestRun.drift_report.overall_risk}
+                  size="sm"
+                />
+              )}
+              {latestRun && (
+                <Badge variant="status" status={latestRun.status} size="sm" />
+              )}
             </div>
+            {latestRun && (
+              <p className="text-sm text-[var(--text-secondary)]">
+                Latest scan:{" "}
+                <span className="font-code text-[var(--text-primary)]">
+                  {latestRun.plan_name}
+                </span>{" "}
+                · {formatRelativeTime(latestRun.created_at)} (
+                {latestRun.llm_provider === "mock" ? "Simulated AI" : latestRun.llm_provider})
+              </p>
+            )}
+          </div>
+        </div>
 
-            {/* Table */}
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse text-xs font-mono">
-                <thead>
-                  <tr className="border-b border-white/[0.08] bg-[#0c0c0e] text-[#71717a] text-[10px] tracking-wider uppercase">
-                    <th className="py-2.5 px-4">RESOURCE ADDRESS</th>
-                    <th className="py-2.5 px-3">ACTION</th>
-                    <th className="py-2.5 px-3">ATTRIBUTE</th>
-                    <th className="py-2.5 px-3">GIT DESIRED</th>
-                    <th className="py-2.5 px-3">LIVE CLOUD</th>
-                    <th className="py-2.5 px-4 text-right">RISK LEVEL</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-white/[0.04]">
-                  {loading ? (
-                    <tr>
-                      <td colSpan={6} className="py-8 text-center text-[#71717a]">
-                        Querying real-time infrastructure drift telemetry...
-                      </td>
-                    </tr>
-                  ) : driftedResources.length > 0 ? (
-                    driftedResources.map((res, idx) => {
-                      const diff = res.differences[0];
-                      const extraAttrs = res.differences.length > 1 ? res.differences.length - 1 : 0;
-                      return (
-                        <tr
-                          key={`${res.runId}-${res.address}-${idx}`}
-                          className="hover:bg-white/[0.02] transition-colors"
-                        >
-                          <td className="py-3 px-4 font-semibold text-[#eaeaea]">
-                            <Link
-                              href={`/reports/${res.runId}`}
-                              className="flex items-center gap-2 hover:text-white group"
-                              title={`Inspect debrief for ${res.runId}`}
-                            >
-                              <span className="w-1 h-3 bg-[#e61919] shrink-0" />
-                              <span className="truncate max-w-[220px] group-hover:underline">
-                                {res.address}
-                              </span>
-                            </Link>
-                          </td>
-                          <td className="py-3 px-3">
-                            <span className="px-1.5 py-0.5 bg-white/5 border border-white/10 text-[10px] text-[#a1a1aa] uppercase">
-                              {res.actions.join(", ")}
-                            </span>
-                          </td>
-                          <td className="py-3 px-3 text-[#f59e0b] font-medium">
-                            <span>{diff ? diff.attribute : "resource_definition"}</span>
-                            {extraAttrs > 0 && (
-                              <span className="ml-1.5 text-[10px] text-[#71717a]">
-                                (+{extraAttrs})
-                              </span>
-                            )}
-                          </td>
-                          <td className="py-3 px-3 text-[#22c55e] truncate max-w-[120px]">
-                            {diff ? String(diff.desired) : "exist"}
-                          </td>
-                          <td className="py-3 px-3 text-[#ff4d4d] truncate max-w-[120px]">
-                            {diff ? String(diff.actual) : "drifted"}
-                          </td>
-                          <td className="py-3 px-4 text-right">
-                            <Badge variant="risk" risk={res.risk}>
-                              {res.risk}
-                            </Badge>
-                          </td>
-                        </tr>
-                      );
-                    })
-                  ) : (
-                    <tr>
-                      <td colSpan={6} className="py-8 text-center text-[#71717a]">
-                        {reports.length === 0 ? (
-                          <div className="space-y-2">
-                            <div>
-                              No reconciliation runs recorded yet. Launch a Live AWS Scan or Fixture Run to begin drift detection.
-                            </div>
-                            <Link
-                              href="/pipeline"
-                              className="inline-flex items-center gap-1.5 text-[#3b82f6] hover:underline"
-                            >
-                              <span>OPEN PIPELINE RUNNER</span>
-                              <ArrowRight className="w-3.5 h-3.5" />
-                            </Link>
-                          </div>
-                        ) : (
-                          "No active drift detected. Infrastructure matches desired state."
-                        )}
-                      </td>
-                    </tr>
-                  )}
-                </tbody>
-              </table>
+        {latestRun && (
+          <ButtonLink href={`/reports/${latestRun.id}`} variant="secondary" size="sm">
+            Inspect latest run
+            <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+          </ButtonLink>
+        )}
+      </section>
+
+      {/* Summary KPI Row (every number links to filtered details) */}
+      <section aria-label="Summary metrics" className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <Link
+          href={latestRun ? `/reports/${latestRun.id}` : "/reports"}
+          className="bg-[var(--bg-surface)] border border-[var(--border-default)] hover:border-[var(--border-strong)] rounded-[8px] p-5 transition-colors block"
+        >
+          <div className="text-sm text-[var(--text-secondary)]">Current drift</div>
+          <div className="mt-2 text-3xl font-semibold text-[var(--text-primary)] tabular-nums">
+            {loading ? <Skeleton className="h-9 w-16" /> : latestDriftCount}
+          </div>
+          <div className="mt-1 text-xs text-[var(--text-secondary)]">
+            {latestRun ? "In latest scan" : "No scans yet"}
+          </div>
+        </Link>
+
+        <Link
+          href="/reports?status=QUARANTINED"
+          className="bg-[var(--bg-surface)] border border-[var(--border-default)] hover:border-[var(--border-strong)] rounded-[8px] p-5 transition-colors block"
+        >
+          <div className="text-sm text-[var(--text-secondary)]">Quarantined</div>
+          <div className="mt-2 text-3xl font-semibold text-[var(--status-critical)] tabular-nums">
+            {loading ? <Skeleton className="h-9 w-16" /> : quarantinedCount}
+          </div>
+          <div className="mt-1 text-xs text-[var(--text-secondary)]">
+            Blocked destructive changes
+          </div>
+        </Link>
+
+        <Link
+          href="/reports?status=NEEDS_HUMAN_REVIEW"
+          className="bg-[var(--bg-surface)] border border-[var(--border-default)] hover:border-[var(--border-strong)] rounded-[8px] p-5 transition-colors block"
+        >
+          <div className="text-sm text-[var(--text-secondary)]">Pending review</div>
+          <div className="mt-2 text-3xl font-semibold text-[var(--status-warning)] tabular-nums">
+            {loading ? <Skeleton className="h-9 w-16" /> : needsReviewCount + openPrCount}
+          </div>
+          <div className="mt-1 text-xs text-[var(--text-secondary)]">
+            {needsReviewCount} manual triage · {openPrCount} PRs created
+          </div>
+        </Link>
+
+        <Link
+          href="/reports"
+          className="bg-[var(--bg-surface)] border border-[var(--border-default)] hover:border-[var(--border-strong)] rounded-[8px] p-5 transition-colors block"
+        >
+          <div className="text-sm text-[var(--text-secondary)]">Total runs</div>
+          <div className="mt-2 text-3xl font-semibold text-[var(--text-primary)] tabular-nums">
+            {loading ? <Skeleton className="h-9 w-16" /> : reports.length}
+          </div>
+          <div className="mt-1 text-xs text-[var(--text-secondary)]">
+            View full run history
+          </div>
+        </Link>
+      </section>
+
+      {/* Pending Approvals (only when present) */}
+      {!loading && pendingApprovals.length > 0 && (
+        <Card>
+          <CardHeader>
+            <div>
+              <h2 className="text-base font-semibold text-[var(--text-primary)]">
+                Pending approvals
+              </h2>
+              <p className="text-sm text-[var(--text-secondary)]">
+                Runs requiring a human decision before anything merges or changes.
+              </p>
             </div>
-
-            {/* Footer action */}
-            <div className="p-3 border-t border-white/[0.08] bg-[#0c0c0e] flex items-center justify-between text-xs font-mono">
-              <span className="text-[#71717a]">
-                Showing {driftedResources.length} out-of-band drift signals
-              </span>
-              <Link
-                href="/reports"
-                className="text-[#eaeaea] hover:text-[#e61919] flex items-center gap-1 transition-colors"
+            <Link
+              href="/reports"
+              className="text-sm font-medium text-[var(--action-primary)] hover:underline whitespace-nowrap"
+            >
+              View all
+            </Link>
+          </CardHeader>
+          <ul className="divide-y divide-[var(--border-default)]">
+            {pendingApprovals.slice(0, 4).map((run) => (
+              <li
+                key={run.id}
+                className="px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-[var(--bg-hover)] transition-colors"
               >
-                <span>VIEW COMPLETE DEBRIEF HISTORY</span>
-                <ArrowRight className="w-3.5 h-3.5" />
-              </Link>
-            </div>
-          </div>
-
-          {/* Historical Pipeline Runs Feed */}
-          <div className="tactical-panel">
-            <div className="p-4 border-b border-white/[0.08] flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <Layers className="w-4 h-4 text-[#3b82f6]" />
-                <h2 className="text-xs font-mono font-bold tracking-[0.15em] uppercase text-white">
-                  RECENT RECONCILIATION RUNS
-                </h2>
-              </div>
-              <Link
-                href="/reports"
-                className="text-[10px] font-mono text-[#888891] hover:text-white flex items-center gap-1"
-              >
-                <span>ALL RUNS</span>
-                <ExternalLink className="w-3 h-3" />
-              </Link>
-            </div>
-
-            <div className="divide-y divide-white/[0.04]">
-              {loading ? (
-                <div className="p-6 text-center text-xs font-mono text-[#71717a]">
-                  Loading recent reconciliation telemetry...
-                </div>
-              ) : reports.length === 0 ? (
-                <div className="p-6 text-center font-mono text-xs space-y-3">
-                  <div className="text-[#a1a1aa] font-semibold">
-                    NO RECONCILIATION RUNS RECORDED
-                  </div>
-                  <p className="text-[#71717a] max-w-md mx-auto leading-relaxed">
-                    The persistent SQLite audit store is ready. Trigger a Live AWS Scan against VaultDrop or run a bundled offline fixture to inspect drift telemetry and PR automation.
-                  </p>
-                  <div className="pt-1">
+                <div className="space-y-1 min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
                     <Link
-                      href="/pipeline"
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-[#e61919] hover:bg-[#c91414] text-white text-[11px] font-bold tracking-wider uppercase transition-colors"
+                      href={`/reports/${run.id}`}
+                      className="font-code text-sm font-medium text-[var(--text-primary)] hover:underline"
                     >
-                      <Play className="w-3 h-3" />
-                      <span>LAUNCH FIRST PIPELINE RUN</span>
+                      {run.id}
                     </Link>
+                    <span className="text-sm text-[var(--text-secondary)] truncate">
+                      {run.plan_name}
+                    </span>
+                    <Badge variant="status" status={run.status} size="sm" />
+                    {run.drift_report && (
+                      <Badge
+                        variant="risk"
+                        risk={run.drift_report.overall_risk}
+                        size="sm"
+                      />
+                    )}
                   </div>
+                  <p className="text-sm text-[var(--text-secondary)] line-clamp-1">
+                    {run.proposal?.summary || run.error || "Human approval required."}
+                  </p>
                 </div>
-              ) : (
-                reports.slice(0, 4).map((run) => (
-                  <div
-                    key={run.id}
-                    className="p-4 hover:bg-white/[0.02] transition-colors flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs font-mono"
-                  >
-                    <div className="space-y-1">
-                      <div className="flex flex-wrap items-center gap-2.5">
-                        <span className="text-white font-bold">{run.id}</span>
-                        <span className="text-[#71717a]">/</span>
-                        <span className="text-[#a1a1aa]">{run.plan_name}</span>
-                        <Badge status={run.status}>{run.status}</Badge>
-                        {run.drift_report && (
-                          <Badge variant="risk" risk={run.drift_report.overall_risk}>
-                            {run.drift_report.overall_risk}
-                          </Badge>
-                        )}
-                      </div>
-                      <p className="text-[11px] text-[#71717a]">
-                        {run.proposal?.summary ||
-                          `Audit completed for ${run.plan_name}. ${
-                            run.drift_report?.total_resources_drifted || 0
-                          } resource drift detected.`}
-                      </p>
-                    </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  {run.pr_result?.pr_url && run.status !== "QUARANTINED" && (
+                    <a
+                      href={run.pr_result.pr_url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 text-sm font-medium text-[var(--action-primary)] hover:underline px-2 py-1"
+                    >
+                      <GitPullRequest className="w-4 h-4" aria-hidden="true" />
+                      {run.pr_result.action === "SIMULATED_PR"
+                        ? "Simulated PR"
+                        : run.pr_result.pr_number
+                        ? `PR #${run.pr_result.pr_number}`
+                        : "Open PR"}
+                      <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+                    </a>
+                  )}
+                  <ButtonLink href={`/reports/${run.id}`} variant="secondary" size="sm">
+                    Review
+                  </ButtonLink>
+                </div>
+              </li>
+            ))}
+          </ul>
+        </Card>
+      )}
 
-                    <div className="flex flex-wrap items-center gap-2.5">
-                      <span className="text-[10px] text-[#52525b]">
-                        {new Date(run.created_at).toLocaleTimeString()}
-                      </span>
-                      {run.pr_result?.pr_url && run.status !== "QUARANTINED" && (
-                        <a
-                          href={run.pr_result.pr_url}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="px-2.5 py-1 bg-[#0c1626] hover:bg-[#132238] border border-[#3b82f6]/40 text-[#60a5fa] text-[11px] inline-flex items-center gap-1 transition-colors"
+      {/* Latest Drift Table (ONLY from latest scan) */}
+      <Card>
+        <CardHeader>
+          <div>
+            <h2 className="text-base font-semibold text-[var(--text-primary)]">
+              Latest drift
+            </h2>
+            <p className="text-sm text-[var(--text-secondary)]">
+              {latestRun
+                ? `Showing resources from ${latestRun.plan_name} (${latestRun.id}). Older scans remain in Run history.`
+                : "Drifted resources from the most recent scan appear here."}
+            </p>
+          </div>
+          {latestRun && (
+            <Badge variant="status" status={latestRun.status} size="sm" />
+          )}
+        </CardHeader>
+
+        {loading ? (
+          <TableSkeleton rows={3} />
+        ) : !latestRun ? (
+          <EmptyState
+            icon={<Play className="w-5 h-5" aria-hidden="true" />}
+            title="No drift scans yet"
+            description="Run your first scan using a sample Terraform plan, an uploaded plan JSON, or a configured local workspace."
+            action={
+              <ButtonLink href="/pipeline" variant="primary" size="sm">
+                Run scan
+              </ButtonLink>
+            }
+          />
+        ) : latestResources.length === 0 ? (
+          <EmptyState
+            icon={<CheckCircle2 className="w-5 h-5 text-[var(--status-sync)]" aria-hidden="true" />}
+            title="Everything is in sync"
+            description="The latest scan found no differences between your Terraform code and live cloud state."
+          />
+        ) : (
+          <TableContainer>
+            <table className="w-full text-left border-collapse text-sm">
+              <thead>
+                <tr className="border-b border-[var(--border-default)] bg-[var(--bg-page)] text-xs font-medium text-[var(--text-secondary)]">
+                  <th className="py-2.5 px-5">Resource</th>
+                  <th className="py-2.5 px-4">Change</th>
+                  <th className="py-2.5 px-4">Attribute</th>
+                  <th className="py-2.5 px-4">Desired (code)</th>
+                  <th className="py-2.5 px-4">Live (cloud)</th>
+                  <th className="py-2.5 px-5 text-right">Risk</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[var(--border-default)]">
+                {latestResources.map((res, idx) => {
+                  const diff = res.differences[0];
+                  const extra = res.differences.length > 1 ? res.differences.length - 1 : 0;
+                  return (
+                    <tr
+                      key={`${res.address}-${idx}`}
+                      className="hover:bg-[var(--bg-hover)] transition-colors"
+                    >
+                      <td className="py-3 px-5 font-code text-xs sm:text-sm text-[var(--text-primary)] font-medium">
+                        <Link
+                          href={`/reports/${latestRun.id}`}
+                          className="hover:underline"
                         >
-                          <GitPullRequest className="w-3 h-3" />
-                          <span>
-                            {run.pr_result.pr_number
-                              ? `PR #${run.pr_result.pr_number}`
-                              : run.pr_result.action}
+                          {res.address}
+                        </Link>
+                      </td>
+                      <td className="py-3 px-4 text-[var(--text-secondary)]">
+                        {formatActionLabel(res.actions)}
+                      </td>
+                      <td className="py-3 px-4 font-code text-xs text-[var(--text-primary)]">
+                        {diff ? diff.attribute : "Whole resource"}
+                        {extra > 0 && (
+                          <span className="ml-1.5 text-[var(--text-secondary)]">
+                            +{extra} more
                           </span>
-                          <ExternalLink className="w-3 h-3" />
-                        </a>
+                        )}
+                      </td>
+                      <td className="py-3 px-4 font-code text-xs text-[var(--diff-add-text)] max-w-[200px] truncate">
+                        {diff ? formatDiffValue(diff.desired) : "—"}
+                      </td>
+                      <td className="py-3 px-4 font-code text-xs text-[var(--diff-del-text)] max-w-[200px] truncate">
+                        {diff ? formatDiffValue(diff.actual) : "—"}
+                      </td>
+                      <td className="py-3 px-5 text-right">
+                        <Badge variant="risk" risk={res.risk} size="sm" />
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </TableContainer>
+        )}
+      </Card>
+
+      {/* Code vs Cloud Preview for Latest Drifted Run */}
+      {!loading && latestRun && latestResources.length > 0 && (
+        <section className="space-y-3" aria-label="Code vs Cloud comparison">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-base font-semibold text-[var(--text-primary)]">
+                Code vs Cloud
+              </h2>
+              <p className="text-sm text-[var(--text-secondary)]">
+                Side-by-side comparison from the latest scan with the proposed patch below.
+              </p>
+            </div>
+            <Link
+              href={`/reports/${latestRun.id}`}
+              className="text-sm font-medium text-[var(--action-primary)] hover:underline"
+            >
+              Open full run details
+            </Link>
+          </div>
+          <CodeVsCloud
+            resources={latestResources.slice(0, 2)}
+            patch={latestRun.proposal?.patch}
+            filesToModify={latestRun.proposal?.files_to_modify}
+          />
+        </section>
+      )}
+
+      {/* Recent Runs */}
+      <Card>
+        <CardHeader>
+          <h2 className="text-base font-semibold text-[var(--text-primary)]">
+            Recent runs
+          </h2>
+          <Link
+            href="/reports"
+            className="text-sm font-medium text-[var(--action-primary)] hover:underline"
+          >
+            View run history
+          </Link>
+        </CardHeader>
+
+        {loading ? (
+          <TableSkeleton rows={3} />
+        ) : reports.length === 0 ? (
+          <div className="px-5 py-8 text-sm text-[var(--text-secondary)] text-center">
+            No historical runs yet.
+          </div>
+        ) : (
+          <TableContainer>
+            <table className="w-full text-left border-collapse text-sm">
+              <thead>
+                <tr className="border-b border-[var(--border-default)] bg-[var(--bg-page)] text-xs font-medium text-[var(--text-secondary)]">
+                  <th className="py-2.5 px-5">Run ID</th>
+                  <th className="py-2.5 px-4">Plan</th>
+                  <th className="py-2.5 px-4">Status</th>
+                  <th className="py-2.5 px-4">Risk</th>
+                  <th className="py-2.5 px-4">AI mode</th>
+                  <th className="py-2.5 px-4">Ran</th>
+                  <th className="py-2.5 px-5 text-right">Details</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[var(--border-default)]">
+                {reports.slice(0, 5).map((run) => (
+                  <tr
+                    key={run.id}
+                    className="hover:bg-[var(--bg-hover)] transition-colors"
+                  >
+                    <td className="py-3 px-5 font-code text-xs sm:text-sm text-[var(--text-primary)] font-medium">
+                      <Link href={`/reports/${run.id}`} className="hover:underline">
+                        {run.id}
+                      </Link>
+                    </td>
+                    <td className="py-3 px-4 font-code text-xs text-[var(--text-secondary)] max-w-[220px] truncate">
+                      {run.plan_name}
+                    </td>
+                    <td className="py-3 px-4">
+                      <Badge variant="status" status={run.status} size="sm" />
+                    </td>
+                    <td className="py-3 px-4">
+                      {run.drift_report ? (
+                        <Badge
+                          variant="risk"
+                          risk={run.drift_report.overall_risk}
+                          size="sm"
+                        />
+                      ) : (
+                        <span className="text-[var(--text-secondary)]">—</span>
                       )}
+                    </td>
+                    <td className="py-3 px-4 text-[var(--text-secondary)]">
+                      {run.llm_provider === "mock" ? "Simulated" : run.llm_provider}
+                    </td>
+                    <td className="py-3 px-4 text-[var(--text-secondary)] tabular-nums whitespace-nowrap">
+                      {formatTimestamp(run.created_at)}
+                    </td>
+                    <td className="py-3 px-5 text-right">
                       <Link
                         href={`/reports/${run.id}`}
-                        className="px-2.5 py-1 bg-[#1a1a1a] hover:bg-[#262626] border border-white/10 text-white text-[11px] transition-colors"
+                        className="text-sm font-medium text-[var(--action-primary)] hover:underline"
                       >
-                        INSPECT DEBRIEF
+                        Open
                       </Link>
-                    </div>
-                  </div>
-                ))
-              )}
-            </div>
-          </div>
-        </div>
-
-        {/* Right Column: Tactical Mission Launch Pad (4 cols) */}
-        <div className="lg:col-span-4 space-y-6">
-          {/* Quick Launch Pad */}
-          <div className="tactical-panel p-5 space-y-5 border-t-2 border-t-[#e61919]">
-            <div className="flex items-center justify-between border-b border-white/[0.08] pb-3">
-              <div className="flex items-center gap-2">
-                <Terminal className="w-4 h-4 text-[#e61919]" />
-                <h3 className="text-xs font-mono font-bold tracking-[0.15em] uppercase text-white">
-                  TACTICAL LAUNCH PAD
-                </h3>
-              </div>
-              <span className="text-[10px] font-mono px-1.5 py-0.5 bg-[#e61919]/20 text-[#ff4d4d]">
-                6-STAGE RUNNER
-              </span>
-            </div>
-
-            <p className="text-xs font-mono text-[#888891] leading-relaxed">
-              Trigger a live AWS Terraform scan on VaultDrop or select a simulation fixture to run the 6-stage remediation pipeline.
-            </p>
-
-            {/* Quick Live AWS Scan */}
-            <div className="p-3 bg-[#0a140d] border border-[#22c55e]/30 space-y-2">
-              <div className="flex items-center justify-between text-[10px] font-mono">
-                <span className="text-[#4ade80] font-bold uppercase tracking-wider">
-                  LIVE AWS TARGET: VAULTDROP
-                </span>
-                <span className="text-[#71717a]">us-east-1</span>
-              </div>
-              <button
-                type="button"
-                onClick={handleQuickLiveScan}
-                disabled={quickRunning}
-                className="w-full py-2 bg-[#16a34a] hover:bg-[#15803d] disabled:opacity-50 text-white font-mono text-xs font-bold tracking-[0.12em] uppercase transition-all flex items-center justify-center gap-2"
-              >
-                <Cloud className={`w-3.5 h-3.5 ${liveScanRunning ? "animate-pulse" : ""}`} />
-                <span>{liveScanRunning ? "SCANNING LIVE AWS..." : "SCAN LIVE AWS (VAULTDROP)"}</span>
-              </button>
-            </div>
-
-            {/* Fixture Selector */}
-            <div className="space-y-2">
-              <label className="text-[10px] font-mono uppercase tracking-wider text-[#71717a]">
-                SELECT SIMULATION FIXTURE
-              </label>
-              <div className="space-y-2">
-                {launchFixtures.map((item) => (
-                  <button
-                    key={item.name}
-                    type="button"
-                    onClick={() => setSelectedFixture(item.name)}
-                    className={`w-full p-2.5 text-left border font-mono text-xs transition-all flex items-center justify-between gap-2 ${
-                      selectedFixture === item.name
-                        ? "bg-[#1f1f23] border-white/30 text-white"
-                        : "bg-[#141414] border-white/5 text-[#888891] hover:border-white/20 hover:text-white"
-                    }`}
-                  >
-                    <div className="min-w-0">
-                      <div className="font-semibold text-white truncate">{item.label}</div>
-                      <div className="text-[10px] text-[#71717a]">{item.name}</div>
-                    </div>
-                    <Badge variant="risk" risk={item.risk}>
-                      {item.risk}
-                    </Badge>
-                  </button>
+                    </td>
+                  </tr>
                 ))}
-              </div>
-            </div>
-
-            {/* Execute Button */}
-            <div className="pt-2">
-              <button
-                type="button"
-                onClick={() => handleQuickRun(selectedFixture)}
-                disabled={quickRunning}
-                className="w-full py-2.5 bg-[#e61919] hover:bg-[#c91414] disabled:opacity-50 text-white font-mono text-xs font-bold tracking-[0.15em] uppercase transition-all flex items-center justify-center gap-2 shadow-[0_0_20px_rgba(230,25,25,0.3)]"
-              >
-                <Play className={`w-3.5 h-3.5 ${quickRunning ? "animate-spin" : ""}`} />
-                <span>{quickRunning ? "EXECUTING RECONCILIATION..." : "LAUNCH PIPELINE RECONCILIATION"}</span>
-              </button>
-
-              {quickMessage && (
-                <div className="mt-3 p-2.5 bg-black/60 border border-white/10 text-[11px] font-mono text-[#a1a1aa] space-y-2">
-                  <div>{quickMessage}</div>
-                  {quickRunId && !quickRunning && (
-                    <div className="flex flex-wrap items-center gap-3 pt-1">
-                      <Link
-                        href={`/reports/${quickRunId}`}
-                        className="inline-flex items-center gap-1.5 text-[#4ade80] hover:underline font-bold"
-                      >
-                        <span>INSPECT RUN DEBRIEF</span>
-                        <ArrowRight className="w-3 h-3" />
-                      </Link>
-                      {quickResultRun?.pr_result?.pr_url && quickResultRun.status !== "QUARANTINED" && (
-                        <a
-                          href={quickResultRun.pr_result.pr_url}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1.5 text-[#60a5fa] hover:underline font-bold"
-                        >
-                          <GitPullRequest className="w-3 h-3" />
-                          <span>
-                            {quickResultRun.pr_result.pr_number
-                              ? `PR #${quickResultRun.pr_result.pr_number}`
-                              : quickResultRun.pr_result.action}
-                          </span>
-                          <ExternalLink className="w-3 h-3" />
-                        </a>
-                      )}
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
-
-            <div className="pt-2 border-t border-white/[0.08]">
-              <Link
-                href="/pipeline"
-                className="text-xs font-mono text-[#3b82f6] hover:underline flex items-center justify-between"
-              >
-                <span>OPEN FULL INTERACTIVE PIPELINE RUNNER</span>
-                <ArrowRight className="w-3.5 h-3.5" />
-              </Link>
-            </div>
-          </div>
-
-          {/* System Guardrails Status Card */}
-          <div className="tactical-panel p-5 space-y-4">
-            <div className="flex items-center gap-2 border-b border-white/[0.08] pb-3">
-              <CheckCircle2 className="w-4 h-4 text-[#22c55e]" />
-              <h3 className="text-xs font-mono font-bold tracking-[0.15em] uppercase text-white">
-                DETERMINISTIC GUARDRAILS
-              </h3>
-            </div>
-
-            <div className="space-y-3 font-mono text-xs">
-              <div className="flex items-center justify-between p-2 bg-[#0c0c0e] border border-white/5">
-                <span className="text-[#a1a1aa]">1. TERRAFORM FORMAT</span>
-                <span className="text-[#22c55e] font-bold">ENFORCED</span>
-              </div>
-              <div className="flex items-center justify-between p-2 bg-[#0c0c0e] border border-white/5">
-                <span className="text-[#a1a1aa]">2. SYNTAX VALIDATION</span>
-                <span className="text-[#22c55e] font-bold">ENFORCED</span>
-              </div>
-              <div className="flex items-center justify-between p-2 bg-[#0c0c0e] border border-white/5">
-                <span className="text-[#a1a1aa]">3. ISOLATED WORKSPACE</span>
-                <span className="text-[#22c55e] font-bold">EPHEMERAL</span>
-              </div>
-              <div className="flex items-center justify-between p-2 bg-[#0c0c0e] border border-white/5">
-                <span className="text-[#a1a1aa]">4. DESTRUCTION BLOCK</span>
-                <span className="text-[#e61919] font-bold">STRICT (NO-DELETE)</span>
-              </div>
-              <div className="flex items-center justify-between p-2 bg-[#0c0c0e] border border-white/5">
-                <span className="text-[#a1a1aa]">5. HUMAN APPROVAL</span>
-                <span className="text-[#f59e0b] font-bold">REQUIRED</span>
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
+              </tbody>
+            </table>
+          </TableContainer>
+        )}
+      </Card>
     </div>
   );
 }
