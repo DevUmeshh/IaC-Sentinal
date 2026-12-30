@@ -51,11 +51,11 @@ async def list_available_fixtures() -> List[Dict[str, Any]]:
                     "resource_count": len(changes),
                     "terraform_version": data.get("terraform_version", "unknown"),
                     "description": {
-                        "update_plan.json": "Standard S3 Bucket attribute drift (Medium Risk)",
-                        "replace_plan.json": "Database RDS Security Group replacement (Critical Risk)",
-                        "delete_plan.json": "Unauthorized IAM Role deletion (Critical Risk)",
-                        "multiple_changes_plan.json": "Multi-resource production drift (High Risk)",
-                        "no_drift_plan.json": "Clean synchronized infrastructure (No Drift)",
+                        "update_plan.json": "S3 bucket Environment tag update (Low Risk)",
+                        "replace_plan.json": "S3 bucket replacement — destructive (Critical Risk)",
+                        "delete_plan.json": "S3 bucket deletion — destructive (Critical Risk)",
+                        "multiple_changes_plan.json": "S3 tag + Security Group ingress change (High Risk)",
+                        "no_drift_plan.json": "Clean synchronized state (No Drift)",
                     }.get(f.name, "Custom Terraform plan fixture")
                 })
             except Exception:

@@ -71,7 +71,7 @@ export function CodeVsCloud({
                     </span>
                   </div>
 
-                  <div className="sm:col-span-4 px-5 py-3 sm:border-l border-[var(--border-default)] bg-[var(--diff-add-bg)]/50">
+                  <div className="sm:col-span-4 px-5 py-3 sm:border-l border-[var(--border-default)] bg-[var(--diff-add-bg)]">
                     <div className="text-xs font-medium text-[var(--text-secondary)] sm:hidden mb-1">
                       Desired (Terraform code)
                     </div>
@@ -80,7 +80,7 @@ export function CodeVsCloud({
                     </pre>
                   </div>
 
-                  <div className="sm:col-span-5 px-5 py-3 sm:border-l border-[var(--border-default)] bg-[var(--diff-del-bg)]/50">
+                  <div className="sm:col-span-5 px-5 py-3 sm:border-l border-[var(--border-default)] bg-[var(--diff-del-bg)]">
                     <div className="text-xs font-medium text-[var(--text-secondary)] sm:hidden mb-1">
                       Live (AWS cloud)
                     </div>
@@ -147,7 +147,7 @@ export function CodeVsCloud({
                   <span className="w-7 text-right select-none text-[var(--text-muted)] tabular-nums shrink-0">
                     {idx + 1}
                   </span>
-                  <pre className="m-0 whitespace-pre font-code">{line || " "}</pre>
+                  <pre className="m-0 whitespace-pre-wrap break-all font-code flex-1 min-w-0">{line || " "}</pre>
                 </div>
               );
             })}

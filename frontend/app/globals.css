@@ -96,7 +96,7 @@
   /* Keep text comfortably readable on 4K displays without shrinking */
   @media (min-width: 2400px) {
     html {
-      font-size: 18px;
+      font-size: 20px;
     }
   }
 

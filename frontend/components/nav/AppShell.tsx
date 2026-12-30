@@ -226,11 +226,11 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         id="main-content"
         className="flex-1 min-w-0 flex flex-col"
       >
-        <div className="flex-1 w-full max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-10 py-6 lg:py-8">
+        <div className="flex-1 w-full max-w-[1440px] min-[2400px]:max-w-[2000px] mx-auto px-4 sm:px-6 lg:px-10 py-6 lg:py-8">
           {children}
         </div>
         <footer className="border-t border-[var(--border-default)] px-6 lg:px-10 py-4 text-xs text-[var(--text-secondary)]">
-          <div className="max-w-[1440px] mx-auto flex flex-col sm:flex-row items-center justify-between gap-2">
+          <div className="max-w-[1440px] min-[2400px]:max-w-[2000px] mx-auto flex flex-col sm:flex-row items-center justify-between gap-2">
             <span>IaC Sentinal — Terraform drift detection with human approval</span>
             <span>LLM proposes · Validator checks · Humans approve</span>
           </div>

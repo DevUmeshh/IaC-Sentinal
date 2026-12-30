@@ -228,7 +228,7 @@ export default function OverviewPage() {
       </section>
 
       {/* Summary KPI Row (every number links to filtered details) */}
-      <section aria-label="Summary metrics" className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      <section aria-label="Summary metrics" className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
         <Link
           href={latestRun ? `/reports/${latestRun.id}` : "/reports"}
           className="bg-[var(--bg-surface)] border border-[var(--border-default)] hover:border-[var(--border-strong)] rounded-[8px] p-5 transition-colors block"
