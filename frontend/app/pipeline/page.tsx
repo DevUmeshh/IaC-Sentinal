@@ -1,85 +1,109 @@
 "use client";
 
-import React, { useState, useEffect, useRef } from "react";
-import Link from "next/link";
+import React, { useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   ArrowRight,
-  Check,
   CheckCircle2,
-  Clock,
   Cloud,
   ExternalLink,
-  FileCode,
-  GitBranch,
+  FileJson,
+  FolderGit2,
   GitPullRequest,
-  Loader2,
   Play,
   RotateCcw,
-  Shield,
-  ShieldAlert,
-  Terminal,
   UploadCloud,
-  XCircle,
 } from "lucide-react";
 import { Badge } from "@/components/ui/Badge";
-import { StatusDot } from "@/components/ui/StatusDot";
+import { Button, ButtonLink } from "@/components/ui/Button";
+import { Card, CardHeader } from "@/components/ui/Card";
+import { ErrorState } from "@/components/ui/ErrorState";
+import { Stepper, type StepItem } from "@/components/ui/Stepper";
 import {
+  fetchConfig,
+  fetchFixtures,
+  fetchHealth,
+  fetchReport,
+  getApiBaseUrl,
   triggerPipelineRun,
   triggerTargetScan,
   uploadPlanFile,
-  fetchFixtures,
-  getApiBaseUrl,
-  fetchReport,
 } from "@/lib/api";
-import { FixtureInfo, PipelineRunRecord, StageUpdatePayload } from "@/lib/types";
+import type {
+  FixtureInfo,
+  JsonValue,
+  PipelineRunRecord,
+  StageUpdatePayload,
+} from "@/lib/types";
 
-const STAGES = [
-  { id: 1, name: "Plan Ingestion", desc: "Parse terraform show -json payload and evaluate resource changes" },
-  { id: 2, name: "Risk Scoring", desc: "Deterministic risk evaluation matrix and SHA256 idempotency fingerprint" },
-  { id: 3, name: "AI Reasoning", desc: "LLM synthesis of root cause hypothesis and unified HCL patch" },
-  { id: 4, name: "Sandbox Staging", desc: "Ephemeral sandbox provisioning and candidate patch staging" },
-  { id: 5, name: "Deterministic Validation", desc: "terraform fmt, validate, plan, and destructive guardrails check" },
-  { id: 6, name: "GitHub Automation", desc: "Idempotent branch checkout, commit, and Pull Request creation" },
+const BASE_STAGES: Array<{ id: number; title: string; description: string }> = [
+  { id: 1, title: "Plan ingestion", description: "Parse Terraform plan JSON and list resource changes." },
+  { id: 2, title: "Risk scoring", description: "Classify risk deterministically and compute a SHA-256 fingerprint." },
+  { id: 3, title: "AI reasoning", description: "Generate explanation, root-cause hypothesis, and proposed patch." },
+  { id: 4, title: "Sandbox staging", description: "Copy Terraform files to an isolated temporary directory." },
+  { id: 5, title: "Validation checks", description: "Run format, syntax, and destructive-change guardrails." },
+  { id: 6, title: "GitHub pull request", description: "Check for duplicate PRs and create or simulate a review PR." },
 ];
 
-export default function PipelineRunnerPage() {
-  const [sourceMode, setSourceMode] = useState<"fixture" | "upload" | "live">("fixture");
+type SourceMode = "sample" | "upload" | "live";
+
+const INITIAL_STEP_STATUS: Record<number, StepItem["status"]> = {
+  1: "pending",
+  2: "pending",
+  3: "pending",
+  4: "pending",
+  5: "pending",
+  6: "pending",
+};
+
+const TERMINAL_STATUSES = [
+  "SUCCESS",
+  "FAILED",
+  "NO_DRIFT",
+  "QUARANTINED",
+  "BLOCKED",
+  "NEEDS_HUMAN_REVIEW",
+];
+
+function inferFixtureRisk(filename: string, description: string): "LOW" | "MEDIUM" | "HIGH" | "CRITICAL" {
+  const text = `${filename} ${description}`.toLowerCase();
+  if (text.includes("critical") || text.includes("delete") || text.includes("replace")) return "CRITICAL";
+  if (text.includes("high") || text.includes("multiple")) return "HIGH";
+  if (text.includes("medium")) return "MEDIUM";
+  return "LOW";
+}
+
+export default function RunScanPage() {
+  const [sourceMode, setSourceMode] = useState<SourceMode>("sample");
   const [fixtures, setFixtures] = useState<FixtureInfo[]>([]);
-  const [selectedFixture, setSelectedFixture] = useState<string>("update_plan.json");
-  const [uploadedPlan, setUploadedPlan] = useState<any | null>(null);
-  const [uploadedFileName, setUploadedFileName] = useState<string | null>(null);
+  const [selectedFixture, setSelectedFixture] = useState("update_plan.json");
+
+  const [uploadedPlan, setUploadedPlan] = useState<Record<string, JsonValue> | null>(null);
+  const [uploadedName, setUploadedName] = useState<string | null>(null);
   const [uploadedMeta, setUploadedMeta] = useState<{ size: number; terraformVersion: string } | null>(null);
   const [uploadError, setUploadError] = useState<string | null>(null);
-  const [targetRepo, setTargetRepo] = useState<string>("DevRushi-engg/vaultdrop");
-  const [targetBranch, setTargetBranch] = useState<string>("main");
-  const [terraformDir, setTerraformDir] = useState<string>("");
-  const [launchError, setLaunchError] = useState<string | null>(null);
-  const [llmProvider, setLlmProvider] = useState<string>("gemini");
-  const [dryRun, setDryRun] = useState<boolean>(true);
 
-  // Execution state
-  const [activeRunId, setActiveRunId] = useState<string | null>(null);
-  const [isRunning, setIsRunning] = useState<boolean>(false);
-  const [currentStage, setCurrentStage] = useState<number>(0);
-  const [progress, setProgress] = useState<number>(0);
-  const [stageStatuses, setStageStatuses] = useState<
-    Record<number, "pending" | "running" | "completed" | "failed" | "quarantined" | "blocked" | "skipped">
-  >({
-    1: "pending",
-    2: "pending",
-    3: "pending",
-    4: "pending",
-    5: "pending",
-    6: "pending",
-  });
+  const [targetRepo, setTargetRepo] = useState("");
+  const [targetBranch, setTargetBranch] = useState("main");
+  const [terraformDir, setTerraformDir] = useState("");
+
+  const [llmProvider, setLlmProvider] = useState("mock");
+  const [dryRun, setDryRun] = useState(true);
+
+  const [backendOffline, setBackendOffline] = useState(false);
+  const [launchError, setLaunchError] = useState<string | null>(null);
+
+  const [isRunning, setIsRunning] = useState(false);
+  const [stageStatuses, setStageStatuses] = useState<Record<number, StepItem["status"]>>(INITIAL_STEP_STATUS);
   const [stageMessages, setStageMessages] = useState<Record<number, string>>({});
-  const [logs, setLogs] = useState<string[]>([]);
+  const [stageLogs, setStageLogs] = useState<Record<number, string[]>>({});
+  const [stageStartMs, setStageStartMs] = useState<Record<number, number>>({});
+  const [stageDurations, setStageDurations] = useState<Record<number, number>>({});
   const [finalRecord, setFinalRecord] = useState<PipelineRunRecord | null>(null);
 
   const wsRef = useRef<WebSocket | null>(null);
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
-  const terminalBottomRef = useRef<HTMLDivElement | null>(null);
+  const stageStartRef = useRef<Record<number, number>>({});
 
   const stopConnections = () => {
     if (wsRef.current) {
@@ -93,100 +117,124 @@ export default function PipelineRunnerPage() {
   };
 
   useEffect(() => {
-    fetchFixtures()
-      .then((data) => setFixtures(data))
-      .catch((err) => console.error("Failed to load fixtures", err));
-
-    return () => stopConnections();
+    let active = true;
+    Promise.allSettled([fetchHealth(), fetchFixtures(), fetchConfig()]).then(
+      ([healthRes, fixRes, cfgRes]) => {
+        if (!active) return;
+        setBackendOffline(healthRes.status === "rejected");
+        if (fixRes.status === "fulfilled") {
+          setFixtures(fixRes.value);
+          if (fixRes.value.length > 0 && !fixRes.value.some((f) => f.filename === "update_plan.json")) {
+            setSelectedFixture(fixRes.value[0].filename);
+          }
+        }
+        if (cfgRes.status === "fulfilled") {
+          setTargetRepo(cfgRes.value.github_repository || "");
+          setTargetBranch(cfgRes.value.github_base_branch || "main");
+          setTerraformDir(cfgRes.value.default_terraform_dir || "");
+          if (cfgRes.value.llm_provider) setLlmProvider(cfgRes.value.llm_provider);
+        }
+      }
+    );
+    return () => {
+      active = false;
+      stopConnections();
+    };
   }, []);
 
-  useEffect(() => {
-    if (terminalBottomRef.current) {
-      terminalBottomRef.current.scrollIntoView({ behavior: "smooth" });
-    }
-  }, [logs]);
-
-  const handleSourceModeChange = (mode: "fixture" | "upload" | "live") => {
-    setSourceMode(mode);
+  const resetRun = () => {
+    stopConnections();
+    setIsRunning(false);
     setLaunchError(null);
-    if (mode === "live") {
-      setDryRun(false);
-    } else {
-      setDryRun(true);
-    }
+    setStageStatuses(INITIAL_STEP_STATUS);
+    setStageMessages({});
+    setStageLogs({});
+    setStageStartMs({});
+    setStageDurations({});
+    stageStartRef.current = {};
+    setFinalRecord(null);
   };
 
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-
     setUploadError(null);
-    setLaunchError(null);
     try {
       const data = await uploadPlanFile(file);
-      setSourceMode("upload");
-      setDryRun(true);
       setUploadedPlan(data.plan_content);
-      setUploadedFileName(file.name);
+      setUploadedName(file.name);
       setUploadedMeta({
         size: data.size,
         terraformVersion: data.terraform_version || "unknown",
       });
-      setSelectedFixture(""); // Clear preset fixture
-      setLogs((prev) => [...prev, `[INFO] Uploaded custom plan: ${file.name} (${data.size} bytes)`]);
-    } catch (err: any) {
-      setUploadError(err.message || "Failed to upload Terraform plan JSON.");
+    } catch (err) {
+      setUploadError(err instanceof Error ? err.message : "Failed to upload plan JSON.");
     }
   };
 
   const syncFromRecord = (full: PipelineRunRecord) => {
     setFinalRecord(full);
-    const terminalRunStatuses = ["SUCCESS", "FAILED", "NO_DRIFT", "QUARANTINED", "BLOCKED"];
-    if (terminalRunStatuses.includes(full.status)) {
-      setIsRunning(false);
-      setProgress(100);
-      if (pollRef.current) {
-        clearInterval(pollRef.current);
-        pollRef.current = null;
+    if (!TERMINAL_STATUSES.includes(full.status)) return;
+
+    setIsRunning(false);
+    if (pollRef.current) {
+      clearInterval(pollRef.current);
+      pollRef.current = null;
+    }
+
+    setStageStatuses((prev) => {
+      const next = { ...prev };
+      if (full.status === "NO_DRIFT") {
+        next[1] = "completed";
+        next[2] = "completed";
+        next[3] = "skipped";
+        next[4] = "skipped";
+        next[5] = "skipped";
+        next[6] = "skipped";
+      } else if (full.status === "QUARANTINED" || full.status === "BLOCKED") {
+        next[1] = "completed";
+        next[2] = "completed";
+        next[3] = "completed";
+        next[4] = "completed";
+        next[5] = "quarantined";
+        next[6] = "skipped";
+      } else if (full.status === "NEEDS_HUMAN_REVIEW") {
+        next[1] = "completed";
+        next[2] = "completed";
+        next[3] = "failed";
+        next[4] = "skipped";
+        next[5] = "skipped";
+        next[6] = "skipped";
+      } else if (full.status === "FAILED") {
+        const runningEntry = Object.entries(next).find(([, st]) => st === "running");
+        const failStage = runningEntry ? Number(runningEntry[0]) : 6;
+        next[failStage] = "failed";
+        if (full.error) {
+          setStageMessages((m) => ({ ...m, [failStage]: full.error || "Execution failed" }));
+        }
+      } else if (full.status === "SUCCESS") {
+        next[1] = "completed";
+        next[2] = "completed";
+        next[3] = "completed";
+        next[4] = "completed";
+        next[5] = "completed";
+        next[6] = "completed";
       }
-      // Sync stage cards if WebSocket missed events (e.g. serverless fallback)
-      setStageStatuses((prev) => {
+      return next;
+    });
+
+    // Backfill stage logs from persisted record logs when WS missed events
+    if (full.logs && full.logs.length > 0) {
+      setStageLogs((prev) => {
         const next = { ...prev };
-        if (full.status === "NO_DRIFT") {
-          next[1] = "completed";
-          next[2] = "completed";
-          next[3] = "skipped";
-          next[4] = "skipped";
-          next[5] = "skipped";
-          next[6] = "skipped";
-        } else if (full.status === "QUARANTINED" || full.status === "BLOCKED") {
-          next[1] = "completed";
-          next[2] = "completed";
-          next[3] = "completed";
-          next[4] = "completed";
-          next[5] = "quarantined";
-          next[6] = "skipped";
-        } else if (full.status === "FAILED") {
-          // Attribute failure to the currently running stage (fallback to stage 6 or 1)
-          const runningEntry = Object.entries(next).find(([, st]) => st === "running");
-          const failStage = runningEntry ? Number(runningEntry[0]) : 6;
-          next[failStage] = "failed";
-          if (full.error) {
-            setStageMessages((m) => ({ ...m, [failStage]: full.error || "Execution failed" }));
-          }
-        } else if (full.status === "SUCCESS") {
-          next[1] = "completed";
-          next[2] = "completed";
-          next[3] = "completed";
-          next[4] = "completed";
-          next[5] = "completed";
-          next[6] = "completed";
+        for (const line of full.logs) {
+          const match = line.match(/Stage (\d+):/);
+          const stageNum = match ? Number(match[1]) : 1;
+          if (!next[stageNum]) next[stageNum] = [];
+          if (!next[stageNum].includes(line)) next[stageNum] = [...next[stageNum], line];
         }
         return next;
       });
-      if (full.logs && full.logs.length > 0) {
-        setLogs((prev) => (prev.length < full.logs.length ? full.logs : prev));
-      }
     }
   };
 
@@ -195,39 +243,22 @@ export default function PipelineRunnerPage() {
     pollRef.current = setInterval(async () => {
       try {
         const full = await fetchReport(runId);
-        if (full) {
-          syncFromRecord(full);
-        }
+        syncFromRecord(full);
       } catch {
-        // Keep polling until terminal or unmounted
+        // Keep trying until terminal
       }
-    }, 1500);
+    }, 1200);
   };
 
-  const startPipeline = async () => {
-    stopConnections();
-    setLaunchError(null);
-
+  const handleStart = async () => {
+    resetRun();
     setIsRunning(true);
-    setCurrentStage(1);
-    setProgress(5);
-    setFinalRecord(null);
-    setStageStatuses({
-      1: "running",
-      2: "pending",
-      3: "pending",
-      4: "pending",
-      5: "pending",
-      6: "pending",
-    });
-    setStageMessages({});
-    setLogs([
-      `[INIT] Launching IaC Sentinal remediation loop at ${new Date().toISOString()}`,
-      `[CONFIG] Source Mode: ${sourceMode.toUpperCase()} | AI Provider: ${llmProvider} | Dry Run: ${dryRun}`,
-      sourceMode === "live"
-        ? `[INPUT] Live AWS Target: ${targetRepo || "local"} (${targetBranch || "main"}) @ ${terraformDir}`
-        : `[INPUT] Plan Target: ${sourceMode === "upload" ? uploadedFileName : selectedFixture}`,
-    ]);
+    setBackendOffline(false);
+
+    const now = Date.now();
+    stageStartRef.current = { 1: now };
+    setStageStartMs({ 1: now });
+    setStageStatuses({ ...INITIAL_STEP_STATUS, 1: "running" });
 
     try {
       const record =
@@ -240,35 +271,31 @@ export default function PipelineRunnerPage() {
               dry_run: dryRun,
             })
           : await triggerPipelineRun({
-              fixture_name: sourceMode === "upload" ? undefined : selectedFixture,
+              fixture_name: sourceMode === "sample" ? selectedFixture : undefined,
               plan_content: sourceMode === "upload" ? uploadedPlan : undefined,
               llm_provider: llmProvider,
               dry_run: dryRun,
+              target_repo: targetRepo.trim() || undefined,
+              target_branch: targetBranch.trim() || undefined,
             });
 
-      setActiveRunId(record.id);
       setFinalRecord(record);
 
-      if (["SUCCESS", "FAILED", "NO_DRIFT", "QUARANTINED", "BLOCKED"].includes(record.status)) {
+      if (TERMINAL_STATUSES.includes(record.status)) {
         syncFromRecord(record);
         return;
       }
 
-      // Start background polling safety net (handles Vercel serverless where WS may drop)
       startPollingFallback(record.id);
 
-      // Connect to WebSocket for live updates
       const apiBase = getApiBaseUrl();
       let wsUrl: string;
       if (apiBase) {
         const wsProtocol = apiBase.startsWith("https") ? "wss:" : "ws:";
-        const host = apiBase.replace(/^https?:\/\//, "");
-        wsUrl = `${wsProtocol}//${host}/ws/pipeline/${record.id}`;
-      } else if (typeof window !== "undefined") {
+        wsUrl = `${wsProtocol}//${apiBase.replace(/^https?:\/\//, "")}/ws/pipeline/${record.id}`;
+      } else {
         const wsProtocol = window.location.protocol === "https:" ? "wss:" : "ws:";
         wsUrl = `${wsProtocol}//${window.location.host}/ws/pipeline/${record.id}`;
-      } else {
-        wsUrl = `ws://localhost:8000/ws/pipeline/${record.id}`;
       }
 
       const ws = new WebSocket(wsUrl);
@@ -278,670 +305,484 @@ export default function PipelineRunnerPage() {
         try {
           const payload = JSON.parse(event.data) as StageUpdatePayload;
           const stageNum = payload.stage;
-
-          if (typeof payload.progress === "number") {
-            setProgress(Math.round(payload.progress * 100));
-          }
+          const eventTs = Date.parse(payload.timestamp) || Date.now();
 
           if (stageNum > 0) {
-            setCurrentStage(stageNum);
+            if (payload.status === "running" && !stageStartRef.current[stageNum]) {
+              stageStartRef.current[stageNum] = eventTs;
+              setStageStartMs((p) => ({ ...p, [stageNum]: eventTs }));
+            } else if (
+              ["completed", "failed", "quarantined", "blocked"].includes(payload.status)
+            ) {
+              const started = stageStartRef.current[stageNum] || eventTs;
+              const elapsed = Math.max(0, eventTs - started);
+              setStageDurations((p) => ({ ...p, [stageNum]: elapsed }));
+            }
+
             setStageStatuses((prev) => {
-              const updated = {
-                ...prev,
-                [stageNum]: payload.status as any,
-              };
-              // Auto-resolve predecessor stages so earlier stages (e.g. Stage 1) don't get stuck in running
+              const next = { ...prev, [stageNum]: payload.status as StepItem["status"] };
               for (let i = 1; i < stageNum; i++) {
-                if (updated[i] === "running" || updated[i] === "pending") {
-                  updated[i] = "completed";
+                if (next[i] === "running" || next[i] === "pending") {
+                  next[i] = "completed";
                 }
               }
-              return updated;
+              return next;
             });
-            setStageMessages((prev) => ({
+            setStageMessages((prev) => ({ ...prev, [stageNum]: payload.message }));
+            setStageLogs((prev) => ({
               ...prev,
-              [stageNum]: payload.message,
+              [stageNum]: [
+                ...(prev[stageNum] || []),
+                `[${payload.status.toUpperCase()}] ${payload.message}`,
+              ],
             }));
           } else if (payload.status === "failed") {
-            setStageStatuses((prev) => ({
-              ...prev,
-              1: "failed",
-            }));
-            setStageMessages((prev) => ({
-              ...prev,
-              1: payload.message,
-            }));
+            setStageStatuses((prev) => ({ ...prev, 1: "failed" }));
+            setStageMessages((prev) => ({ ...prev, 1: payload.message }));
           }
 
-          setLogs((prev) => [
-            ...prev,
-            `[${payload.status.toUpperCase()}] Stage ${payload.stage} (${payload.stage_name}): ${payload.message}`,
-          ]);
+          const isTerminal =
+            (stageNum === 6 &&
+              ["completed", "failed", "quarantined", "blocked", "skipped"].includes(
+                payload.status
+              )) ||
+            ["quarantined", "blocked", "failed"].includes(payload.status) ||
+            (stageNum === 2 && payload.message.toLowerCase().includes("no drift"));
 
-          // Terminal states: ensure execution stops and button returns to idle
-          const isTerminalStatus =
-            payload.status === "completed" ||
-            payload.status === "quarantined" ||
-            payload.status === "blocked" ||
-            payload.status === "failed" ||
-            payload.status === "skipped";
-
-          if (
-            (stageNum === 6 && isTerminalStatus) ||
-            payload.status === "quarantined" ||
-            payload.status === "blocked" ||
-            payload.status === "failed" ||
-            (stageNum === 2 && payload.message.toLowerCase().includes("no drift"))
-          ) {
-            setIsRunning(false);
-            setProgress(100);
-            if (pollRef.current) {
-              clearInterval(pollRef.current);
-              pollRef.current = null;
-            }
-            // Immediately sync final record for debrief inspection
+          if (isTerminal) {
             fetchReport(record.id)
-              .then((full) => {
-                if (full) syncFromRecord(full);
-              })
-              .catch(() => {});
+              .then((full) => syncFromRecord(full))
+              .catch(() => setIsRunning(false));
           }
-        } catch (e) {
-          console.error("WS Parse error", e);
+        } catch {
+          // Ignore malformed WS message
         }
       };
 
-      ws.onerror = () => {
-        // Polling fallback is already active; no noisy console error needed
-        startPollingFallback(record.id);
-      };
-
-      ws.onclose = () => {
-        startPollingFallback(record.id);
-      };
-    } catch (err: any) {
-      const errMsg = err?.message || "Pipeline initialization failed.";
+      ws.onerror = () => startPollingFallback(record.id);
+      ws.onclose = () => startPollingFallback(record.id);
+    } catch (err) {
       setIsRunning(false);
-      setProgress(0);
-      setStageStatuses((prev) => ({ ...prev, 1: "failed" }));
-      setLaunchError(errMsg);
-      setLogs((prev) => [...prev, `[FATAL] Pipeline initialization failed: ${errMsg}`]);
+      setStageStatuses({ ...INITIAL_STEP_STATUS, 1: "failed" });
+      setLaunchError(err instanceof Error ? err.message : "Could not start scan.");
     }
   };
 
+  const canStart =
+    !isRunning &&
+    (sourceMode === "sample"
+      ? Boolean(selectedFixture)
+      : sourceMode === "upload"
+      ? Boolean(uploadedPlan)
+      : Boolean(terraformDir.trim()));
+
+  const stepItems: StepItem[] = BASE_STAGES.map((s) => ({
+    ...s,
+    status: stageStatuses[s.id],
+    message: stageMessages[s.id],
+    durationMs:
+      stageDurations[s.id] !== undefined
+        ? stageDurations[s.id]
+        : stageStatuses[s.id] === "running" && stageStartMs[s.id]
+        ? undefined
+        : undefined,
+    logs: stageLogs[s.id],
+  }));
+
   return (
-    <div className="flex-1 p-4 lg:p-8 max-w-[1600px] w-full mx-auto space-y-6">
-      {/* Top Breadcrumb & Title */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-white/[0.08] pb-4">
+    <div className="space-y-6">
+      {/* Header */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <div className="text-[10px] font-mono tracking-[0.2em] text-[#71717a] uppercase">
-            OPERATIONS // EXECUTION TERMINAL
-          </div>
-          <h1 className="text-xl lg:text-2xl font-mono font-bold tracking-tight text-white flex items-center gap-2 mt-1">
-            <span className="w-2 h-5 bg-[#e61919]" />
-            PIPELINE ORCHESTRATOR
+          <h1 className="text-2xl font-semibold tracking-tight text-[var(--text-primary)]">
+            Run scan
           </h1>
+          <p className="text-sm text-[var(--text-secondary)] mt-0.5">
+            Choose a Terraform plan source, set options, and follow each validation stage in real time.
+          </p>
         </div>
 
-        <div className="flex items-center gap-3">
-          <button
-            type="button"
-            onClick={() => {
-              stopConnections();
-              setIsRunning(false);
-              setCurrentStage(0);
-              setProgress(0);
-              setStageStatuses({
-                1: "pending",
-                2: "pending",
-                3: "pending",
-                4: "pending",
-                5: "pending",
-                6: "pending",
-              });
-              setStageMessages({});
-              setFinalRecord(null);
-              setLogs([]);
-            }}
-            className="px-3 py-1.5 bg-[#141414] hover:bg-[#1a1a1a] border border-white/10 text-xs font-mono text-[#a1a1aa] flex items-center gap-1.5"
-          >
-            <RotateCcw className="w-3.5 h-3.5" />
-            RESET TERMINAL
-          </button>
-
-          <button
-            onClick={startPipeline}
-            disabled={
-              isRunning ||
-              (sourceMode === "live"
-                ? false
-                : sourceMode === "upload"
-                ? !uploadedPlan
-                : !selectedFixture)
-            }
-            className="px-5 py-2 bg-[#e61919] hover:bg-[#c91414] disabled:opacity-50 text-white font-mono text-xs font-bold tracking-[0.15em] uppercase flex items-center gap-2 shadow-[0_0_20px_rgba(230,25,25,0.4)] transition-all"
-          >
-            {isRunning ? (
-              <>
-                <Loader2 className="w-4 h-4 animate-spin" />
-                <span>EXECUTING STAGES...</span>
-              </>
-            ) : (
-              <>
-                <Play className="w-4 h-4" />
-                <span>START RECONCILIATION</span>
-              </>
-            )}
-          </button>
+        <div className="flex items-center gap-2">
+          <Button variant="secondary" size="md" onClick={resetRun} disabled={isRunning}>
+            <RotateCcw className="w-4 h-4" aria-hidden="true" />
+            Reset
+          </Button>
+          <Button variant="primary" size="md" onClick={handleStart} disabled={!canStart}>
+            <Play className="w-4 h-4" aria-hidden="true" />
+            {isRunning ? "Running…" : "Run scan"}
+          </Button>
         </div>
       </div>
 
-      {/* Configuration & Input Drawer */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        {/* Left: Plan Input & Settings (4 cols) */}
-        <div className="lg:col-span-4 space-y-4">
-          {/* Plan Selector */}
-          <div className="tactical-panel p-4 space-y-4">
-            <div className="flex items-center justify-between border-b border-white/[0.08] pb-2 text-xs font-mono">
-              <span className="font-bold text-white tracking-wider uppercase">1. TARGET PLAN SOURCE</span>
-              <FileCode className="w-4 h-4 text-[#71717a]" />
-            </div>
+      {backendOffline && (
+        <ErrorState
+          offline
+          message="Could not connect to the FastAPI backend to load fixtures and settings."
+          onRetry={() => window.location.reload()}
+        />
+      )}
 
-            {/* 3-Mode Source Switcher */}
-            <div className="grid grid-cols-3 gap-1.5 font-mono text-[10px]">
-              <button
-                type="button"
-                onClick={() => handleSourceModeChange("fixture")}
-                className={`p-2 border text-center uppercase font-bold tracking-wider transition-colors ${
-                  sourceMode === "fixture"
-                    ? "bg-[#1f1f23] border-[#e61919] text-white"
-                    : "bg-[#0d0d0f] border-white/10 text-[#888891] hover:border-white/25 hover:text-white"
-                }`}
-              >
-                BUNDLED FIXTURES
-              </button>
-              <button
-                type="button"
-                onClick={() => handleSourceModeChange("upload")}
-                className={`p-2 border text-center uppercase font-bold tracking-wider transition-colors ${
-                  sourceMode === "upload"
-                    ? "bg-[#1f1f23] border-[#e61919] text-white"
-                    : "bg-[#0d0d0f] border-white/10 text-[#888891] hover:border-white/25 hover:text-white"
-                }`}
-              >
-                UPLOAD RAW PLAN JSON
-              </button>
-              <button
-                type="button"
-                onClick={() => handleSourceModeChange("live")}
-                className={`p-2 border text-center uppercase font-bold tracking-wider transition-colors flex items-center justify-center gap-1 ${
-                  sourceMode === "live"
-                    ? "bg-[#141f16] border-[#22c55e] text-[#4ade80]"
-                    : "bg-[#0d0d0f] border-white/10 text-[#888891] hover:border-white/25 hover:text-white"
-                }`}
-              >
-                <Cloud className="w-3 h-3 shrink-0" />
-                <span>LIVE AWS / TARGET REPO SCAN</span>
-              </button>
-            </div>
+      {launchError && <ErrorState title="Scan could not start" message={launchError} />}
 
-            {sourceMode === "fixture" && (
-              <div className="space-y-1.5">
-                <label className="text-[10px] font-mono uppercase text-[#71717a]">BUNDLED FIXTURES</label>
-                <div className="space-y-1.5">
-                  {[
-                    { name: "update_plan.json", desc: "S3 Bucket tags out-of-band drift", risk: "LOW" as const },
-                    { name: "replace_plan.json", desc: "RDS DB Security group replacement", risk: "CRITICAL" as const },
-                    { name: "multiple_changes_plan.json", desc: "Multi-resource enterprise drift", risk: "HIGH" as const },
-                    { name: "delete_plan.json", desc: "Unauthorized IAM Role deletion", risk: "CRITICAL" as const },
-                    { name: "no_drift_plan.json", desc: "Zero drift clean manifest", risk: "LOW" as const },
-                  ].map((item) => (
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        {/* Left: 3-Step Configuration */}
+        <div className="lg:col-span-5 space-y-5">
+          {/* Step 1: Choose source */}
+          <Card>
+            <CardHeader>
+              <h2 className="text-base font-semibold text-[var(--text-primary)]">
+                1. Choose source
+              </h2>
+            </CardHeader>
+            <div className="p-5 space-y-4">
+              <div
+                role="tablist"
+                aria-label="Plan source"
+                className="grid grid-cols-3 gap-1.5 p-1 rounded-[6px] bg-[var(--bg-subtle)] border border-[var(--border-default)]"
+              >
+                {[
+                  { id: "sample" as const, label: "Sample plan", icon: FileJson },
+                  { id: "upload" as const, label: "Upload JSON", icon: UploadCloud },
+                  { id: "live" as const, label: "Live AWS", icon: Cloud },
+                ].map((tab) => {
+                  const Icon = tab.icon;
+                  const active = sourceMode === tab.id;
+                  return (
                     <button
-                      key={item.name}
+                      key={tab.id}
+                      role="tab"
                       type="button"
+                      aria-selected={active}
                       onClick={() => {
-                        setSourceMode("fixture");
-                        setSelectedFixture(item.name);
-                        setUploadedPlan(null);
-                        setUploadedFileName(null);
+                        setSourceMode(tab.id);
                         setLaunchError(null);
                       }}
-                      className={`w-full p-2 text-left border font-mono text-xs transition-colors flex items-center justify-between ${
-                        selectedFixture === item.name && !uploadedPlan
-                          ? "bg-[#1f1f23] border-[#e61919] text-white"
-                          : "bg-[#0d0d0f] border-white/5 text-[#888891] hover:border-white/20"
+                      className={`flex items-center justify-center gap-1.5 px-2 py-2 rounded-[5px] text-xs font-medium transition-colors cursor-pointer ${
+                        active
+                          ? "bg-[var(--bg-surface)] text-[var(--text-primary)] border border-[var(--border-default)]"
+                          : "text-[var(--text-secondary)] border border-transparent hover:text-[var(--text-primary)]"
                       }`}
                     >
-                      <div>
-                        <div className="font-semibold text-white text-[11px]">{item.name}</div>
-                        <div className="text-[10px] text-[#71717a]">{item.desc}</div>
-                      </div>
-                      <Badge variant="risk" risk={item.risk} size="sm">
-                        {item.risk}
-                      </Badge>
+                      <Icon className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                      <span>{tab.label}</span>
                     </button>
-                  ))}
-                </div>
+                  );
+                })}
               </div>
-            )}
 
-            {sourceMode === "upload" && (
-              <div className="space-y-2">
-                <label htmlFor="custom-plan-upload" className="text-[10px] font-mono uppercase text-[#71717a] block">
-                  UPLOAD RAW PLAN JSON
-                </label>
-                <label
-                  htmlFor="custom-plan-upload"
-                  className={`border border-dashed p-4 text-center cursor-pointer block transition-colors bg-[#0a0a0a] ${
-                    uploadedFileName
-                      ? "border-[#22c55e]/60"
-                      : "border-white/20 hover:border-[#e61919]"
-                  }`}
-                >
-                  <UploadCloud className="w-5 h-5 mx-auto text-[#71717a]" />
-                  <span className="text-[11px] font-mono text-[#a1a1aa] block mt-1">
-                    {uploadedFileName ? `Attached: ${uploadedFileName}` : "Drop terraform plan .json here"}
-                  </span>
-                  {uploadedMeta && (
-                    <span className="text-[10px] font-mono text-[#4ade80] block mt-1">
-                      TF {uploadedMeta.terraformVersion} · {(uploadedMeta.size / 1024).toFixed(1)} KB · Ready
-                    </span>
-                  )}
-                  <input
-                    id="custom-plan-upload"
-                    type="file"
-                    accept=".json"
-                    onChange={handleFileUpload}
-                    className="hidden"
-                  />
-                </label>
-                {uploadError && (
-                  <div className="p-2 bg-[#1a0a0a] border border-[#e61919]/50 text-[11px] font-mono text-[#ff6666]">
-                    {uploadError}
+              {sourceMode === "sample" && (
+                <div className="space-y-2">
+                  <p className="text-xs text-[var(--text-secondary)]">
+                    Simulated Terraform plans bundled with the project for offline testing.
+                  </p>
+                  <div className="space-y-2">
+                    {(fixtures.length > 0
+                      ? fixtures
+                      : [
+                          {
+                            filename: "update_plan.json",
+                            description: "S3 tag attribute drift",
+                            resource_count: 1,
+                            terraform_version: "1.7.0",
+                          },
+                        ]
+                    ).map((f) => {
+                      const active = selectedFixture === f.filename;
+                      return (
+                        <button
+                          key={f.filename}
+                          type="button"
+                          onClick={() => setSelectedFixture(f.filename)}
+                          className={`w-full text-left px-3.5 py-2.5 rounded-[6px] border transition-colors cursor-pointer flex items-center justify-between gap-3 ${
+                            active
+                              ? "border-[var(--action-primary)] bg-[var(--action-soft)]"
+                              : "border-[var(--border-default)] bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)]"
+                          }`}
+                        >
+                          <div className="min-w-0">
+                            <div className="font-code text-xs font-medium text-[var(--text-primary)] truncate">
+                              {f.filename}
+                            </div>
+                            <div className="text-xs text-[var(--text-secondary)] truncate">
+                              {f.description}
+                            </div>
+                          </div>
+                          <Badge
+                            variant="risk"
+                            risk={inferFixtureRisk(f.filename, f.description)}
+                            size="sm"
+                          />
+                        </button>
+                      );
+                    })}
                   </div>
-                )}
-              </div>
-            )}
-
-            {sourceMode === "live" && (
-              <div className="space-y-3">
-                <div className="p-2.5 bg-[#0a140d] border border-[#22c55e]/30 font-mono text-[11px] text-[#a1a1aa] flex items-start gap-2">
-                  <GitBranch className="w-4 h-4 text-[#4ade80] shrink-0 mt-0.5" />
-                  <span>
-                    Executes <code className="text-white">terraform plan</code> against live AWS state in the target directory and opens real GitHub remediation PRs when drift is detected.
-                  </span>
                 </div>
+              )}
 
-                <div className="space-y-1">
-                  <label htmlFor="live-target-repo" className="text-[10px] font-mono uppercase text-[#71717a] block">
-                    TARGET GITHUB REPOSITORY
+              {sourceMode === "upload" && (
+                <div className="space-y-3">
+                  <p className="text-xs text-[var(--text-secondary)]">
+                    Upload the JSON file generated by{" "}
+                    <code className="font-code px-1 py-0.5 bg-[var(--bg-subtle)] rounded-[4px]">
+                      terraform show -json tfplan
+                    </code>
+                    .
+                  </p>
+                  <label
+                    htmlFor="plan-file-input"
+                    className={`block border border-dashed rounded-[8px] px-4 py-8 text-center cursor-pointer transition-colors ${
+                      uploadedName
+                        ? "border-[var(--status-sync)] bg-[var(--status-sync-bg)]"
+                        : "border-[var(--border-strong)] bg-[var(--bg-page)] hover:border-[var(--action-primary)]"
+                    }`}
+                  >
+                    <UploadCloud
+                      className="w-6 h-6 mx-auto text-[var(--text-secondary)]"
+                      aria-hidden="true"
+                    />
+                    <span className="block text-sm font-medium text-[var(--text-primary)] mt-2">
+                      {uploadedName ? uploadedName : "Select a Terraform plan .json file"}
+                    </span>
+                    <span className="block text-xs text-[var(--text-secondary)] mt-1">
+                      {uploadedMeta
+                        ? `Terraform ${uploadedMeta.terraformVersion} · ${(uploadedMeta.size / 1024).toFixed(1)} KB`
+                        : "Only .json files up to your server limit"}
+                    </span>
+                    <input
+                      id="plan-file-input"
+                      type="file"
+                      accept=".json"
+                      onChange={handleFileUpload}
+                      className="sr-only"
+                    />
                   </label>
-                  <input
-                    id="live-target-repo"
-                    type="text"
-                    value={targetRepo}
-                    onChange={(e) => setTargetRepo(e.target.value)}
-                    placeholder="DevRushi-engg/vaultdrop"
-                    className="w-full bg-[#0d0d0f] border border-white/10 text-white text-xs font-mono p-2 focus:border-[#22c55e] outline-none"
-                  />
+                  {uploadError && (
+                    <p className="text-xs text-[var(--status-critical)]">{uploadError}</p>
+                  )}
                 </div>
+              )}
 
-                <div className="space-y-1">
-                  <label htmlFor="live-target-branch" className="text-[10px] font-mono uppercase text-[#71717a] block">
-                    TARGET BASE BRANCH
-                  </label>
-                  <input
-                    id="live-target-branch"
-                    type="text"
-                    value={targetBranch}
-                    onChange={(e) => setTargetBranch(e.target.value)}
-                    placeholder="main"
-                    className="w-full bg-[#0d0d0f] border border-white/10 text-white text-xs font-mono p-2 focus:border-[#22c55e] outline-none"
-                  />
+              {sourceMode === "live" && (
+                <div className="space-y-3">
+                  <div className="p-3 rounded-[6px] bg-[var(--bg-subtle)] border border-[var(--border-default)] text-xs text-[var(--text-secondary)] flex items-start gap-2">
+                    <FolderGit2 className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+                    <span>
+                      Runs <code className="font-code text-[var(--text-primary)]">terraform plan</code>{" "}
+                      inside an allowlisted server directory. Never runs{" "}
+                      <code className="font-code text-[var(--text-primary)]">apply</code>.
+                    </span>
+                  </div>
+
+                  <div className="space-y-1">
+                    <label htmlFor="live-tf-dir" className="text-xs font-medium text-[var(--text-primary)] block">
+                      Terraform directory (allowlisted)
+                    </label>
+                    <input
+                      id="live-tf-dir"
+                      type="text"
+                      value={terraformDir}
+                      onChange={(e) => setTerraformDir(e.target.value)}
+                      placeholder="Set MERIDIAN_TERRAFORM_DIR in .env"
+                      className="w-full px-3 py-2 rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-surface)] text-sm font-code text-[var(--text-primary)]"
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className="space-y-1">
+                      <label htmlFor="live-repo" className="text-xs font-medium text-[var(--text-primary)] block">
+                        GitHub repository
+                      </label>
+                      <input
+                        id="live-repo"
+                        type="text"
+                        value={targetRepo}
+                        onChange={(e) => setTargetRepo(e.target.value)}
+                        placeholder="owner/repo"
+                        className="w-full px-3 py-2 rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-surface)] text-sm font-code text-[var(--text-primary)]"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label htmlFor="live-branch" className="text-xs font-medium text-[var(--text-primary)] block">
+                        Base branch
+                      </label>
+                      <input
+                        id="live-branch"
+                        type="text"
+                        value={targetBranch}
+                        onChange={(e) => setTargetBranch(e.target.value)}
+                        placeholder="main"
+                        className="w-full px-3 py-2 rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-surface)] text-sm font-code text-[var(--text-primary)]"
+                      />
+                    </div>
+                  </div>
                 </div>
-
-                <div className="space-y-1">
-                  <label htmlFor="live-terraform-dir" className="text-[10px] font-mono uppercase text-[#71717a] block">
-                    LOCAL TERRAFORM WORKSPACE DIR
-                  </label>
-                  <input
-                    id="live-terraform-dir"
-                    type="text"
-                    value={terraformDir}
-                    onChange={(e) => setTerraformDir(e.target.value)}
-                    placeholder="/home/rushi/Desktop/vaultdrop-saas/terraform"
-                    className="w-full bg-[#0d0d0f] border border-white/10 text-white text-xs font-mono p-2 focus:border-[#22c55e] outline-none"
-                  />
-                </div>
-              </div>
-            )}
-
-            {launchError && (
-              <div className="p-2.5 bg-[#1a0a0a] border border-[#e61919]/50 text-[11px] font-mono text-[#ff6666] flex items-start gap-2">
-                <AlertTriangle className="w-4 h-4 text-[#e61919] shrink-0 mt-0.5" />
-                <span>{launchError}</span>
-              </div>
-            )}
-          </div>
-
-          {/* Engine Parameters */}
-          <div className="tactical-panel p-4 space-y-4">
-            <div className="flex items-center justify-between border-b border-white/[0.08] pb-2 text-xs font-mono">
-              <span className="font-bold text-white tracking-wider uppercase">2. EXECUTION PARAMETERS</span>
-              <Shield className="w-4 h-4 text-[#71717a]" />
+              )}
             </div>
+          </Card>
 
-            {/* Provider */}
-            <div className="space-y-1">
-              <label htmlFor="pipeline-llm-provider" className="text-[10px] font-mono uppercase text-[#71717a] block">
-                AI REASONING PROVIDER
-              </label>
-              <select
-                id="pipeline-llm-provider"
-                value={llmProvider}
-                onChange={(e) => setLlmProvider(e.target.value)}
-                className="w-full bg-[#0d0d0f] border border-white/10 text-white text-xs font-mono p-2 focus:border-[#e61919] outline-none"
+          {/* Step 2: Choose options */}
+          <Card>
+            <CardHeader>
+              <h2 className="text-base font-semibold text-[var(--text-primary)]">
+                2. Choose options
+              </h2>
+            </CardHeader>
+            <div className="p-5 space-y-4">
+              <div className="space-y-1.5">
+                <label htmlFor="scan-llm-provider" className="text-sm font-medium text-[var(--text-primary)] block">
+                  AI analysis provider
+                </label>
+                <select
+                  id="scan-llm-provider"
+                  value={llmProvider}
+                  onChange={(e) => setLlmProvider(e.target.value)}
+                  className="w-full px-3 py-2 rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-surface)] text-sm text-[var(--text-primary)]"
+                >
+                  <option value="mock">Simulated (offline deterministic mock)</option>
+                  <option value="gemini">Google Gemini</option>
+                  <option value="openai">OpenAI</option>
+                </select>
+                <p className="text-xs text-[var(--text-secondary)]">
+                  If an API key is missing, the backend falls back to simulated mode.
+                </p>
+              </div>
+
+              <label
+                htmlFor="scan-dry-run"
+                className="flex items-start justify-between gap-4 p-3.5 rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-page)] cursor-pointer"
               >
-                <option value="mock">Deterministic Mock (Instant & High-Fidelity)</option>
-                <option value="gemini">Google Gemini 2.5 Flash</option>
-                <option value="openai">OpenAI GPT-4o</option>
-              </select>
-            </div>
+                <div className="space-y-0.5">
+                  <div className="text-sm font-medium text-[var(--text-primary)]">
+                    Dry run (recommended)
+                  </div>
+                  <div className="text-xs text-[var(--text-secondary)]">
+                    Simulate the Pull Request payload without pushing branches to GitHub.
+                  </div>
+                </div>
+                <input
+                  id="scan-dry-run"
+                  type="checkbox"
+                  checked={dryRun}
+                  onChange={(e) => setDryRun(e.target.checked)}
+                  className="mt-1 w-4 h-4 accent-[var(--action-primary)]"
+                />
+              </label>
 
-            {/* Dry Run Checkbox */}
-            <label
-              htmlFor="pipeline-dry-run"
-              className="flex items-center justify-between p-2.5 bg-[#0d0d0f] border border-white/5 font-mono text-xs cursor-pointer"
-            >
-              <div>
-                <div className="text-white font-medium">SIMULATION / DRY RUN</div>
-                <div className="text-[10px] text-[#71717a]">Validate and generate PR without modifying remote git</div>
-              </div>
-              <input
-                id="pipeline-dry-run"
-                type="checkbox"
-                checked={dryRun}
-                onChange={(e) => setDryRun(e.target.checked)}
-                className="w-4 h-4 accent-[#e61919]"
-              />
-            </label>
-          </div>
+              <Button
+                variant="primary"
+                size="lg"
+                onClick={handleStart}
+                disabled={!canStart}
+                className="w-full"
+              >
+                <Play className="w-4 h-4" aria-hidden="true" />
+                {isRunning ? "Running 6 stages…" : "3. Run scan"}
+              </Button>
+            </div>
+          </Card>
         </div>
 
-        {/* Right: 6-Stage Progress Pipeline + Telemetry Logs (8 cols) */}
-        <div className="lg:col-span-8 space-y-4">
-          {/* Stages Progression Grid */}
-          <div className="tactical-panel p-5 space-y-4">
-            <div className="space-y-2.5 border-b border-white/[0.08] pb-3 text-xs font-mono">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                  <span className="w-1.5 h-1.5 bg-[#e61919]" />
-                  <span className="font-bold text-white tracking-[0.15em] uppercase">
-                    6-STAGE DETERMINISTIC RECONCILIATION LOOP
-                  </span>
-                </div>
-                <span className="text-[10px] text-[#71717a]">
-                  ACTIVE STAGE: {currentStage > 0 ? `${currentStage} OF 6 (${progress}%)` : "STANDBY"}
-                </span>
-              </div>
-              <div className="w-full h-1 bg-[#141414] overflow-hidden">
-                <div
-                  className={`h-full transition-all duration-300 ${
-                    stageStatuses[5] === "quarantined"
-                      ? "bg-[#f59e0b]"
-                      : stageStatuses[5] === "failed"
-                      ? "bg-[#e61919]"
-                      : progress === 100
-                      ? "bg-[#22c55e]"
-                      : "bg-[#3b82f6]"
-                  }`}
-                  style={{ width: `${progress}%` }}
-                />
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-              {STAGES.map((s) => {
-                const status = stageStatuses[s.id];
-                const msg = stageMessages[s.id];
-
-                let borderStyle = "border-white/5 bg-[#0e0e11]";
-                let icon = <Clock className="w-4 h-4 text-[#52525b]" />;
-
-                if (status === "running") {
-                  borderStyle = "border-[#3b82f6] bg-[#0c1626] shadow-[0_0_15px_rgba(59,130,246,0.2)]";
-                  icon = <Loader2 className="w-4 h-4 text-[#60a5fa] animate-spin" />;
-                } else if (status === "completed") {
-                  borderStyle = "border-[#22c55e]/40 bg-[#0a1a0f]";
-                  icon = <CheckCircle2 className="w-4 h-4 text-[#22c55e]" />;
-                } else if (status === "quarantined" || status === "blocked") {
-                  borderStyle = "border-[#f59e0b]/50 bg-[#1f170a]";
-                  icon = <ShieldAlert className="w-4 h-4 text-[#fbbf24]" />;
-                } else if (status === "failed") {
-                  borderStyle = "border-[#e61919] bg-[#1a0a0a]";
-                  icon = <XCircle className="w-4 h-4 text-[#e61919]" />;
-                } else if (status === "skipped") {
-                  borderStyle = "border-white/10 bg-[#0e0e11]";
-                  icon = <Clock className="w-4 h-4 text-[#71717a]" />;
-                }
-
-                return (
-                  <div
-                    key={s.id}
-                    className={`p-3.5 border transition-all relative ${borderStyle}`}
-                  >
-                    <div className="flex items-start justify-between">
-                      <div className="flex items-center gap-2">
-                        {icon}
-                        <span className="font-mono text-xs font-bold text-white tracking-wider">
-                          STAGE {s.id}: {s.name.toUpperCase()}
-                        </span>
-                      </div>
-                      <Badge status={status} size="sm">
-                        {status}
-                      </Badge>
-                    </div>
-
-                    <p className="mt-1 text-[11px] font-mono text-[#888891] leading-relaxed">
-                      {s.desc}
-                    </p>
-
-                    {msg && (
-                      <div className="mt-2 text-[10px] font-mono text-[#eaeaea] bg-black/40 p-1.5 border border-white/5 truncate">
-                        &gt; {msg}
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-
-          {/* Real-time Telemetry Terminal Logs */}
-          <div className="tactical-panel">
-            <div className="p-3 border-b border-white/[0.08] bg-[#08080a] flex items-center justify-between text-xs font-mono">
-              <div className="flex items-center gap-2 text-[#a1a1aa]">
-                <Terminal className="w-4 h-4 text-[#e61919]" />
-                <span className="font-bold tracking-wider">LIVE TELEMETRY LOGS</span>
-              </div>
-              <span className="text-[10px] text-[#52525b]">
-                {logs.length} LINES RECORDED
-              </span>
-            </div>
-
-            <div className="p-4 bg-[#050505] font-mono text-[11px] leading-relaxed h-[240px] overflow-y-auto space-y-1 text-[#888891] selection:bg-[#e61919] selection:text-white">
-              {logs.length === 0 ? (
-                <div className="text-[#52525b] italic">
-                  Telemetry terminal idle. Select a target plan and launch the pipeline to observe live events.
-                </div>
-              ) : (
-                logs.map((line, idx) => (
-                  <div key={idx} className="flex items-start gap-2">
-                    <span className="text-[#52525b] select-none text-[10px] w-6">
-                      {idx + 1}
-                    </span>
-                    <span
-                      className={
-                        line.includes("[FATAL]") || line.includes("[FAILED]")
-                          ? "text-[#ff4d4d]"
-                          : line.includes("[QUARANTINED]") || line.includes("[GUARDRAIL]")
-                          ? "text-[#fbbf24]"
-                          : line.includes("[SKIPPED]")
-                          ? "text-[#a1a1aa]"
-                          : line.includes("[COMPLETED]") || line.includes("[SUCCESS]")
-                          ? "text-[#4ade80]"
-                          : line.includes("[RUNNING]")
-                          ? "text-[#60a5fa]"
-                          : "text-[#eaeaea]"
-                      }
-                    >
-                      {line}
-                    </span>
-                  </div>
-                ))
-              )}
-              <div ref={terminalBottomRef} />
-            </div>
-          </div>
-
-          {/* Results Summary Card if Complete or Quarantined */}
-          {finalRecord && (
+        {/* Right: Vertical 6-Stage Stepper + Outcome Card */}
+        <div className="lg:col-span-7 space-y-5">
+          {finalRecord && TERMINAL_STATUSES.includes(finalRecord.status) && (
             <div
-              className={`tactical-panel p-5 space-y-4 border-l-4 ${
-                finalRecord.status === "QUARANTINED" || stageStatuses[5] === "quarantined"
-                  ? "border-l-[#f59e0b] bg-[#1a1409]"
-                  : finalRecord.status === "FAILED" || stageStatuses[5] === "failed"
-                  ? "border-l-[#e61919] bg-[#1a0a0a]"
-                  : "border-l-[#22c55e] bg-[#0b140e]"
+              className={`rounded-[8px] border p-5 space-y-3 ${
+                finalRecord.status === "QUARANTINED" ||
+                finalRecord.status === "BLOCKED" ||
+                finalRecord.status === "NEEDS_HUMAN_REVIEW"
+                  ? "border-[var(--status-warning-border)] bg-[var(--status-warning-bg)]"
+                  : finalRecord.status === "FAILED"
+                  ? "border-[var(--status-critical-border)] bg-[var(--status-critical-bg)]"
+                  : "border-[var(--status-sync-border)] bg-[var(--status-sync-bg)]"
               }`}
             >
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div className="flex items-center gap-2">
-                  {finalRecord.status === "QUARANTINED" || stageStatuses[5] === "quarantined" ? (
-                    <ShieldAlert className="w-5 h-5 text-[#fbbf24]" />
-                  ) : finalRecord.status === "FAILED" || stageStatuses[5] === "failed" ? (
-                    <XCircle className="w-5 h-5 text-[#e61919]" />
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="flex items-start gap-2.5">
+                  {finalRecord.status === "SUCCESS" || finalRecord.status === "NO_DRIFT" ? (
+                    <CheckCircle2 className="w-5 h-5 text-[var(--status-sync)] shrink-0 mt-0.5" aria-hidden="true" />
                   ) : (
-                    <CheckCircle2 className="w-5 h-5 text-[#22c55e]" />
+                    <AlertTriangle
+                      className={`w-5 h-5 shrink-0 mt-0.5 ${
+                        finalRecord.status === "FAILED"
+                          ? "text-[var(--status-critical)]"
+                          : "text-[var(--status-warning)]"
+                      }`}
+                      aria-hidden="true"
+                    />
                   )}
-                  <span className="font-mono text-sm font-bold text-white tracking-wider">
-                    {finalRecord.status === "QUARANTINED" || stageStatuses[5] === "quarantined"
-                      ? "DESTRUCTIVE DRIFT QUARANTINED — HUMAN REVIEW MANDATORY"
-                      : finalRecord.status === "FAILED" || stageStatuses[5] === "failed"
-                      ? "PIPELINE RECONCILIATION HALTED"
-                      : "PIPELINE EXECUTION DEBRIEF COMPLETE"}
-                  </span>
-                </div>
-                <div className="flex items-center gap-2">
-                  <button
-                    onClick={() => {
-                      setIsRunning(false);
-                      setCurrentStage(0);
-                      setStageStatuses({
-                        1: "pending",
-                        2: "pending",
-                        3: "pending",
-                        4: "pending",
-                        5: "pending",
-                        6: "pending",
-                      });
-                      setStageMessages({});
-                      setFinalRecord(null);
-                      setLogs([]);
-                    }}
-                    className="px-3 py-1.5 bg-[#141414] hover:bg-[#1a1a1a] border border-white/10 text-xs font-mono text-[#a1a1aa] flex items-center gap-1.5 transition-colors"
-                  >
-                    <RotateCcw className="w-3.5 h-3.5" />
-                    <span>RESET</span>
-                  </button>
-                  <Link
-                    href={`/reports/${finalRecord.id}`}
-                    className={`px-3 py-1.5 font-mono text-xs font-bold tracking-wider flex items-center gap-1.5 transition-colors ${
-                      finalRecord.status === "QUARANTINED" || stageStatuses[5] === "quarantined"
-                        ? "bg-[#f59e0b] hover:bg-[#d97706] text-black"
-                        : "bg-[#22c55e] hover:bg-[#16a34a] text-black"
-                    }`}
-                  >
-                    <span>
-                      {finalRecord.status === "QUARANTINED" || stageStatuses[5] === "quarantined"
-                        ? "INSPECT QUARANTINE DEBRIEF"
-                        : "INSPECT FULL DEBRIEF"}
-                    </span>
-                    <ArrowRight className="w-3.5 h-3.5" />
-                  </Link>
-                </div>
-              </div>
-
-              {(finalRecord.status === "QUARANTINED" || stageStatuses[5] === "quarantined") && (
-                <div className="p-3 bg-black/40 border border-[#f59e0b]/30 font-mono text-xs text-[#fcd34d] flex items-start gap-2">
-                  <AlertTriangle className="w-4 h-4 text-[#f59e0b] shrink-0 mt-0.5" />
-                  <div>
-                    <span className="font-bold uppercase tracking-wider block">Safety Policy Active</span>
-                    <span>
-                      Automated PR creation was halted because this plan involves destructive deletion or replacement of cloud infrastructure. Review the diff in the debrief before applying any manual changes.
-                    </span>
+                  <div className="space-y-1">
+                    <h2 className="text-base font-semibold text-[var(--text-primary)]">
+                      {finalRecord.status === "QUARANTINED"
+                        ? "Quarantined — destructive change blocked"
+                        : finalRecord.status === "NEEDS_HUMAN_REVIEW"
+                        ? "Needs human review — no automated patch applied"
+                        : finalRecord.status === "NO_DRIFT"
+                        ? "No drift found"
+                        : finalRecord.status === "FAILED"
+                        ? "Scan failed"
+                        : "Run complete"}
+                    </h2>
+                    <p className="text-sm text-[var(--text-secondary)]">
+                      {finalRecord.status === "QUARANTINED"
+                        ? "This plan deletes or replaces infrastructure. Automated PR creation was stopped so a human engineer can review the Code vs Cloud diff and decide how to proceed."
+                        : finalRecord.status === "NEEDS_HUMAN_REVIEW"
+                        ? finalRecord.error || "AI analysis could not produce a safe automated patch. Inspect the drift manually."
+                        : finalRecord.status === "FAILED"
+                        ? finalRecord.error || "One of the pipeline stages failed."
+                        : finalRecord.status === "NO_DRIFT"
+                        ? "Checked resources already match your Terraform configuration."
+                        : finalRecord.pr_result?.action === "SIMULATED_PR"
+                        ? "Dry run completed. A simulated Pull Request payload is ready to inspect."
+                        : finalRecord.pr_result?.action === "SUPPRESSED_DUPLICATE"
+                        ? "An open Pull Request already exists for this drift fingerprint."
+                        : "Pull Request created and waiting for human approval."}
+                    </p>
                   </div>
                 </div>
-              )}
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 font-mono text-xs">
-                <div className="p-2.5 bg-black/40 border border-white/10">
-                  <span className="text-[10px] text-[#71717a] block uppercase">STATUS</span>
-                  <span
-                    className={`font-bold ${
-                      finalRecord.status === "QUARANTINED" || stageStatuses[5] === "quarantined"
-                        ? "text-[#fbbf24]"
-                        : "text-white"
-                    }`}
-                  >
-                    {finalRecord.status === "QUEUED" && stageStatuses[5] === "quarantined"
-                      ? "QUARANTINED"
-                      : finalRecord.status}
-                  </span>
-                </div>
-                <div className="p-2.5 bg-black/40 border border-white/10">
-                  <span className="text-[10px] text-[#71717a] block uppercase">DRIFT FINGERPRINT</span>
-                  <span className="text-white font-bold truncate block">
-                    {finalRecord.drift_report?.fingerprint || "N/A"}
-                  </span>
-                </div>
-                <div className="p-2.5 bg-black/40 border border-white/10">
-                  <span className="text-[10px] text-[#71717a] block uppercase">PULL REQUEST</span>
-                  {finalRecord.status === "QUARANTINED" || stageStatuses[5] === "quarantined" ? (
-                    <span className="text-[#fbbf24] font-bold truncate block">
-                      BLOCKED BY SAFETY POLICY
-                    </span>
-                  ) : finalRecord.status === "FAILED" ? (
-                    <span className="text-[#ff4d4d] font-bold truncate block">
-                      {finalRecord.error || "EXECUTION FAILED"}
-                    </span>
-                  ) : finalRecord.pr_result?.pr_url ? (
-                    <a
-                      href={finalRecord.pr_result.pr_url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="text-[#3b82f6] hover:text-[#60a5fa] hover:underline font-bold flex items-center gap-1.5 mt-0.5"
-                    >
-                      <GitPullRequest className="w-3.5 h-3.5 shrink-0" />
-                      <span className="truncate">
-                        {finalRecord.pr_result.pr_number
-                          ? `PR #${finalRecord.pr_result.pr_number}`
-                          : finalRecord.pr_result.pr_url}
-                      </span>
-                      <span className="text-[10px] px-1.5 py-0.5 bg-[#3b82f6]/15 border border-[#3b82f6]/30 text-[#60a5fa] shrink-0">
-                        {finalRecord.pr_result.action}
-                      </span>
-                      <ExternalLink className="w-3.5 h-3.5 shrink-0" />
-                    </a>
-                  ) : (
-                    <span className="text-[#888891] font-bold truncate block">
-                      {finalRecord.status === "NO_DRIFT" ? "NO PR NEEDED (NO DRIFT)" : "SIMULATED / DRY-RUN"}
-                    </span>
-                  )}
-                </div>
+                <ButtonLink href={`/reports/${finalRecord.id}`} variant="primary" size="sm">
+                  {finalRecord.status === "QUARANTINED" ? "Review quarantined diff" : "View run details"}
+                  <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+                </ButtonLink>
               </div>
+
+              {finalRecord.pr_result?.pr_url &&
+                finalRecord.status === "SUCCESS" &&
+                finalRecord.pr_result.action !== "SIMULATED_PR" && (
+                  <a
+                    href={finalRecord.pr_result.pr_url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 text-sm font-medium text-[var(--action-primary)] hover:underline"
+                  >
+                    <GitPullRequest className="w-4 h-4" aria-hidden="true" />
+                    <span>{finalRecord.pr_result.pr_url}</span>
+                    <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+                  </a>
+                )}
             </div>
           )}
+
+          <Card>
+            <CardHeader>
+              <div>
+                <h2 className="text-base font-semibold text-[var(--text-primary)]">
+                  Pipeline progress
+                </h2>
+                <p className="text-sm text-[var(--text-secondary)]">
+                  {finalRecord ? (
+                    <>
+                      Run <span className="font-code">{finalRecord.id}</span> · Logs are collapsed under each stage.
+                    </>
+                  ) : (
+                    "Start a scan to see live progress across all 6 stages."
+                  )}
+                </p>
+              </div>
+              {finalRecord && <Badge variant="status" status={finalRecord.status} size="sm" />}
+            </CardHeader>
+            <Stepper steps={stepItems} />
+          </Card>
         </div>
       </div>
     </div>
