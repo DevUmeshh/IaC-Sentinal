@@ -21,6 +21,7 @@ from src.drift_detector import DriftDetector
 from src.llm_analyzer import LLMAnalyzer
 from src.patch_generator import PatchGenerator
 from src.validator import TerraformValidator
+from src.drift_model import LLMProposalStatus, RiskLevel
 from src.github_manager import GitHubManager
 from api.schemas import PipelineRunRequest, PipelineRunRecord, ScanTargetRequest
 from api.store import store
@@ -181,6 +182,26 @@ async def execute_pipeline_task(run_id: str, request: PipelineRunRequest):
         # Run blocking LLM analyzer in thread pool
         proposal = await asyncio.to_thread(analyzer.analyze_drift, report, relevant_terraform_code=hcl_content)
         record.proposal = proposal
+
+        # If LLM analysis failed or returned no patch for non-critical drift, halt as NEEDS_HUMAN_REVIEW
+        if (
+            proposal.risk != RiskLevel.CRITICAL
+            and proposal.status in (LLMProposalStatus.NEEDS_HUMAN_REVIEW, LLMProposalStatus.UNSAFE)
+            and not proposal.patch.strip()
+        ):
+            review_msg = (
+                "AI analysis did not produce a remediation patch. "
+                "Human review is required before continuing."
+            )
+            await broadcast(3, "AI Reasoning", "failed", 0.65, review_msg, proposal.model_dump())
+            await broadcast(4, "Sandbox Isolation", "skipped", 0.80, "Skipped: no candidate patch produced.")
+            await broadcast(5, "Deterministic Validation", "skipped", 0.90, "Skipped: requires human review.")
+            await broadcast(6, "GitHub PR Automation", "skipped", 1.0, "PR creation blocked: needs human review.")
+            record.status = "NEEDS_HUMAN_REVIEW"
+            record.error = proposal.summary or review_msg
+            record.completed_at = datetime.datetime.now(datetime.timezone.utc).isoformat()
+            store.update_run(record)
+            return
 
         await broadcast(3, "AI Reasoning", "completed", 0.65, f"Remediation proposal generated (Confidence: {int(proposal.confidence * 100)}%)", proposal.model_dump())
 

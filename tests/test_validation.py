@@ -59,3 +59,27 @@ def test_validator_detects_malformed_syntax():
     assert result.is_valid is False
 
     gen.cleanup_workspace(workspace)
+
+
+def test_validator_blocks_empty_patch_from_failed_llm():
+    gen = PatchGenerator()
+    workspace = gen.create_isolated_workspace()
+    validator = TerraformValidator()
+
+    failed_proposal = LLMRemediationProposal(
+        status=LLMProposalStatus.NEEDS_HUMAN_REVIEW,
+        summary="Automated AI analysis encountered an issue: timeout",
+        root_cause_hypothesis="LLM call failed.",
+        risk=RiskLevel.MEDIUM,
+        recommended_action="Manually inspect the Terraform plan.",
+        files_to_modify=[],
+        patch="",
+        confidence=0.0,
+        requires_human_review=True,
+    )
+
+    result = validator.validate_workspace(workspace, proposal=failed_proposal)
+    assert result.is_valid is False
+    assert any("human review" in err.lower() for err in result.errors)
+
+    gen.cleanup_workspace(workspace)

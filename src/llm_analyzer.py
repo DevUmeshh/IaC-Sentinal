@@ -99,7 +99,7 @@ class LLMAnalyzer:
                 root_cause_hypothesis="Drift detected but automated reasoning requires manual human triage.",
                 risk=report.overall_risk,
                 recommended_action="Manually inspect the Terraform plan and apply necessary corrections.",
-                files_to_modify=["terraform/main.tf"],
+                files_to_modify=[],
                 patch="",
                 confidence=0.0,
                 requires_human_review=True,

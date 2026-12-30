@@ -9,7 +9,7 @@ import shutil
 import subprocess
 from pathlib import Path
 from typing import Dict, List, Optional
-from src.drift_model import LLMRemediationProposal, RiskLevel, ValidationResult
+from src.drift_model import LLMProposalStatus, LLMRemediationProposal, RiskLevel, ValidationResult
 from src.audit_logger import audit_logger
 
 
@@ -50,6 +50,17 @@ class TerraformValidator:
             if proposal.risk == RiskLevel.CRITICAL:
                 result.unexpected_destroy = True
                 result.errors.append("Guardrail Triggered: Proposal contains CRITICAL destructive changes.")
+            if (
+                proposal.status in (LLMProposalStatus.NEEDS_HUMAN_REVIEW, LLMProposalStatus.UNSAFE)
+                and not proposal.patch.strip()
+            ):
+                result.errors.append(
+                    "LLM analysis did not produce a valid patch; human review is required before PR creation."
+                )
+            elif proposal.confidence == 0.0 and not proposal.patch.strip():
+                result.errors.append(
+                    "LLM analysis failed (empty patch, zero confidence); human review is required."
+                )
 
         # 2. Check using Terraform CLI if available, else static HCL verification
         if self.has_terraform_cli:

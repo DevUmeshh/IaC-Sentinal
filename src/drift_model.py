@@ -104,4 +104,10 @@ class ValidationResult(BaseModel):
 
     @property
     def is_valid(self) -> bool:
-        return self.format_pass and self.validate_pass and self.plan_pass and not self.unexpected_destroy
+        return (
+            self.format_pass
+            and self.validate_pass
+            and self.plan_pass is not False
+            and not self.unexpected_destroy
+            and not self.errors
+        )

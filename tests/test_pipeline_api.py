@@ -239,3 +239,32 @@ def test_pipeline_run_preserves_caller_plan_name(tmp_path: Path):
     completed = client.get(f"/api/pipeline/runs/{run_id}").json()
     assert completed["status"] == "NO_DRIFT"
     assert completed["plan_name"] == "live-scan:ci-watch"
+
+
+def test_pipeline_run_marks_needs_human_review_when_llm_fails(monkeypatch):
+    from src.llm_analyzer import LLMAnalyzer
+
+    def boom(self, prompt: str) -> str:
+        raise RuntimeError("Simulated LLM outage")
+
+    monkeypatch.setattr(LLMAnalyzer, "_call_gemini", boom)
+    monkeypatch.setattr(Config, "GEMINI_API_KEY", "fake-key-for-test")
+
+    client = TestClient(app)
+    res = client.post(
+        "/api/pipeline/run",
+        json={
+            "fixture_name": "update_plan.json",
+            "llm_provider": "gemini",
+            "dry_run": True,
+        },
+    )
+    assert res.status_code == 200
+    run_id = res.json()["id"]
+
+    completed = client.get(f"/api/pipeline/runs/{run_id}").json()
+    assert completed["status"] == "NEEDS_HUMAN_REVIEW"
+    assert completed["pr_result"] is None
+    assert completed["proposal"]["confidence"] == 0.0
+    assert completed["proposal"]["patch"] == ""
+    assert completed["proposal"]["files_to_modify"] == []

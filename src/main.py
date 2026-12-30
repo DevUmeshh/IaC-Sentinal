@@ -24,7 +24,7 @@ from src.patch_generator import PatchGenerator
 from src.validator import TerraformValidator
 from src.github_manager import GitHubManager
 from src.audit_logger import audit_logger, logger
-from src.drift_model import RiskLevel
+from src.drift_model import LLMProposalStatus, RiskLevel
 
 # Ensure UTF-8 output where possible
 if sys.platform == "win32":
@@ -112,6 +112,15 @@ def run_pipeline(
         title="AI Remediation Proposal",
         border_style="yellow" if proposal.risk != RiskLevel.CRITICAL else "red"
     ))
+
+    # Halt immediately if LLM analysis failed or produced no patch requiring human review
+    if (
+        proposal.risk != RiskLevel.CRITICAL
+        and proposal.status in (LLMProposalStatus.NEEDS_HUMAN_REVIEW, LLMProposalStatus.UNSAFE)
+        and not proposal.patch.strip()
+    ):
+        console.print("[bold yellow][!] LLM analysis requires human review (no automated patch produced). Aborting PR creation.[/bold yellow]")
+        return 1
 
     # 3. Patch Application in Isolated Sandbox
     console.print("\n[bold green]>>> Stage 4: Staging Candidate Patch in Isolated Sandbox[/bold green]")
