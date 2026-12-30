@@ -3,26 +3,26 @@
 import React, { Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
+import { PageHeader } from "@/components/ui/PageHeader";
 import {
-  ArrowUpDown,
-  ExternalLink,
-  GitPullRequest,
-  History,
-  Play,
-  RotateCw,
-  Search,
-  Trash2,
-  X,
-} from "lucide-react";
-import { Badge } from "@/components/ui/Badge";
+  DataTable,
+  DataTableHead,
+  DataTableTd,
+  DataTableTh,
+} from "@/components/ui/DataTable";
+import { RiskLabel } from "@/components/ui/RiskLabel";
+import { StatusText } from "@/components/ui/StatusText";
 import { Button, ButtonLink } from "@/components/ui/Button";
-import { Card, TableContainer } from "@/components/ui/Card";
-import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
+import { Dialog } from "@/components/ui/Dialog";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { ErrorState } from "@/components/ui/ErrorState";
-import { TableSkeleton } from "@/components/ui/Skeleton";
+import { Skeleton } from "@/components/ui/Skeleton";
 import { deleteReport, fetchReports } from "@/lib/api";
-import { formatRunDuration, formatTimestamp } from "@/lib/format";
+import {
+  formatRunDuration,
+  formatTimestamp,
+  getRunStatusKey,
+} from "@/lib/format";
 import type { PipelineRunRecord } from "@/lib/types";
 
 const RISK_ORDER: Record<string, number> = {
@@ -33,18 +33,15 @@ const RISK_ORDER: Record<string, number> = {
 };
 
 function RunHistoryContent() {
-  const searchParams = useSearchParams();
-  const initialStatus = searchParams.get("status") || "ALL";
-  const initialRisk = searchParams.get("risk") || "ALL";
-
+  const params = useSearchParams();
   const [reports, setReports] = useState<PipelineRunRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
 
-  const [searchQuery, setSearchQuery] = useState("");
-  const [riskFilter, setRiskFilter] = useState(initialRisk);
-  const [statusFilter, setStatusFilter] = useState(initialStatus);
+  const [query, setQuery] = useState("");
+  const [riskFilter, setRiskFilter] = useState(params.get("risk") || "ALL");
+  const [statusFilter, setStatusFilter] = useState(params.get("status") || "ALL");
   const [sortBy, setSortBy] = useState<"newest" | "oldest" | "risk">("newest");
 
   const [deleteTarget, setDeleteTarget] = useState<PipelineRunRecord | null>(null);
@@ -53,10 +50,9 @@ function RunHistoryContent() {
   const loadReports = useCallback(async () => {
     try {
       setError(null);
-      const data = await fetchReports();
-      setReports(data);
+      setReports(await fetchReports());
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load run history.");
+      setError(err instanceof Error ? err.message : "Could not load run history.");
     } finally {
       setLoading(false);
     }
@@ -72,9 +68,7 @@ function RunHistoryContent() {
         }
       })
       .catch((err) => {
-        if (active) {
-          setError(err instanceof Error ? err.message : "Failed to load run history.");
-        }
+        if (active) setError(err instanceof Error ? err.message : "Could not load run history.");
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -84,34 +78,18 @@ function RunHistoryContent() {
     };
   }, []);
 
-  const handleConfirmDelete = async () => {
-    if (!deleteTarget) return;
-    setDeleting(true);
-    setDeleteError(null);
-    try {
-      await deleteReport(deleteTarget.id);
-      setReports((prev) => prev.filter((r) => r.id !== deleteTarget.id));
-      setDeleteTarget(null);
-    } catch (err) {
-      setDeleteError(err instanceof Error ? err.message : "Could not delete run.");
-      setDeleteTarget(null);
-    } finally {
-      setDeleting(false);
-    }
-  };
-
   const filtered = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
+    const q = query.trim().toLowerCase();
     const list = reports.filter((r) => {
+      const statusKey = getRunStatusKey(r);
       const matchRisk = riskFilter === "ALL" || r.drift_report?.overall_risk === riskFilter;
-      const matchStatus = statusFilter === "ALL" || r.status === statusFilter;
-      const matchSearch =
+      const matchStatus = statusFilter === "ALL" || statusKey === statusFilter;
+      const matchQ =
         !q ||
         r.id.toLowerCase().includes(q) ||
         r.plan_name.toLowerCase().includes(q) ||
-        (r.drift_report?.fingerprint || "").toLowerCase().includes(q) ||
-        (r.proposal?.summary || "").toLowerCase().includes(q);
-      return matchRisk && matchStatus && matchSearch;
+        (r.drift_report?.fingerprint || "").toLowerCase().includes(q);
+      return matchRisk && matchStatus && matchQ;
     });
 
     return [...list].sort((a, b) => {
@@ -123,273 +101,245 @@ function RunHistoryContent() {
       }
       return Date.parse(b.created_at) - Date.parse(a.created_at);
     });
-  }, [reports, riskFilter, statusFilter, searchQuery, sortBy]);
+  }, [reports, query, riskFilter, statusFilter, sortBy]);
+
+  const confirmDelete = async () => {
+    if (!deleteTarget) return;
+    setDeleting(true);
+    setDeleteError(null);
+    try {
+      await deleteReport(deleteTarget.id);
+      setReports((prev) => prev.filter((r) => r.id !== deleteTarget.id));
+      setDeleteTarget(null);
+    } catch (err) {
+      setDeleteError(err instanceof Error ? err.message : "Delete failed.");
+      setDeleteTarget(null);
+    } finally {
+      setDeleting(false);
+    }
+  };
+
+  const controlClass =
+    "px-[var(--space-2)] py-[var(--space-1)] min-h-[32px] rounded-[var(--radius)] border border-[var(--color-border)] bg-[var(--color-surface)] text-[length:var(--text-xs)] text-[var(--color-text)]";
 
   return (
-    <div className="space-y-6">
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-semibold tracking-tight text-[var(--text-primary)]">
-            Run history
-          </h1>
-          <p className="text-sm text-[var(--text-secondary)] mt-0.5">
-            Search, filter, and inspect every previous drift scan and remediation attempt.
-          </p>
-        </div>
-        <div className="flex items-center gap-2">
+    <div className="flex-1 flex flex-col">
+      <PageHeader
+        title="Run history"
+        description={`${reports.length} ${reports.length === 1 ? "run" : "runs"} stored locally.`}
+        action={
+          <ButtonLink href="/pipeline" variant="primary" size="md">
+            Run scan
+          </ButtonLink>
+        }
+      />
+
+      <div className="app-container py-[var(--space-4)] space-y-[var(--space-3)]">
+        {error && (
+          <ErrorState
+            offline
+            message={error}
+            onRetry={() => {
+              setLoading(true);
+              loadReports();
+            }}
+          />
+        )}
+        {deleteError && <ErrorState title="Delete failed" message={deleteError} />}
+
+        {/* Compact inline toolbar */}
+        <div className="flex flex-wrap items-center gap-[var(--space-2)]">
+          <input
+            type="search"
+            aria-label="Search runs"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Search run ID, plan, or fingerprint"
+            className={`${controlClass} flex-1 min-w-[220px] max-w-[360px]`}
+          />
+
+          <select
+            aria-label="Filter by risk"
+            value={riskFilter}
+            onChange={(e) => setRiskFilter(e.target.value)}
+            className={controlClass}
+          >
+            <option value="ALL">All risks</option>
+            <option value="CRITICAL">Critical</option>
+            <option value="HIGH">High</option>
+            <option value="MEDIUM">Medium</option>
+            <option value="LOW">Low</option>
+          </select>
+
+          <select
+            aria-label="Filter by status"
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value)}
+            className={controlClass}
+          >
+            <option value="ALL">All statuses</option>
+            <option value="drift">Drift</option>
+            <option value="pr_created">PR created</option>
+            <option value="blocked">Blocked</option>
+            <option value="needs_review">Needs review</option>
+            <option value="in_sync">In sync</option>
+            <option value="failed">Failed</option>
+          </select>
+
+          <select
+            aria-label="Sort runs"
+            value={sortBy}
+            onChange={(e) => setSortBy(e.target.value as "newest" | "oldest" | "risk")}
+            className={controlClass}
+          >
+            <option value="newest">Newest first</option>
+            <option value="oldest">Oldest first</option>
+            <option value="risk">Highest risk</option>
+          </select>
+
           <Button
             variant="secondary"
-            size="md"
+            size="sm"
             onClick={() => {
               setLoading(true);
               loadReports();
             }}
           >
-            <RotateCw className="w-4 h-4" aria-hidden="true" />
             Refresh
           </Button>
-          <ButtonLink href="/pipeline" variant="primary" size="md">
-            <Play className="w-4 h-4" aria-hidden="true" />
-            Run scan
-          </ButtonLink>
         </div>
-      </div>
 
-      {error && (
-        <ErrorState
-          offline
-          message={error}
-          onRetry={() => {
-            setLoading(true);
-            loadReports();
-          }}
-        />
-      )}
-
-      {deleteError && (
-        <ErrorState title="Delete failed" message={deleteError} />
-      )}
-
-      {/* Search, Filter, Sort Controls */}
-      <Card className="p-4">
-        <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-center">
-          <div className="md:col-span-5 relative">
-            <Search
-              className="w-4 h-4 text-[var(--text-secondary)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
-              aria-hidden="true"
-            />
-            <input
-              type="search"
-              aria-label="Search runs"
-              placeholder="Search run ID, plan name, or fingerprint…"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              className="w-full pl-9 pr-8 py-2 rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-surface)] text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
-            />
-            {searchQuery && (
-              <button
-                type="button"
-                aria-label="Clear search"
-                onClick={() => setSearchQuery("")}
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
-              >
-                <X className="w-4 h-4" aria-hidden="true" />
-              </button>
-            )}
-          </div>
-
-          <div className="md:col-span-2">
-            <label htmlFor="filter-risk" className="sr-only">
-              Filter by risk
-            </label>
-            <select
-              id="filter-risk"
-              value={riskFilter}
-              onChange={(e) => setRiskFilter(e.target.value)}
-              className="w-full px-3 py-2 rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-surface)] text-sm text-[var(--text-primary)]"
-            >
-              <option value="ALL">All risks</option>
-              <option value="CRITICAL">Critical</option>
-              <option value="HIGH">High</option>
-              <option value="MEDIUM">Medium</option>
-              <option value="LOW">Low</option>
-            </select>
-          </div>
-
-          <div className="md:col-span-3">
-            <label htmlFor="filter-status" className="sr-only">
-              Filter by status
-            </label>
-            <select
-              id="filter-status"
-              value={statusFilter}
-              onChange={(e) => setStatusFilter(e.target.value)}
-              className="w-full px-3 py-2 rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-surface)] text-sm text-[var(--text-primary)]"
-            >
-              <option value="ALL">All statuses</option>
-              <option value="SUCCESS">Completed</option>
-              <option value="NO_DRIFT">In sync</option>
-              <option value="QUARANTINED">Quarantined</option>
-              <option value="NEEDS_HUMAN_REVIEW">Needs human review</option>
-              <option value="FAILED">Failed</option>
-            </select>
-          </div>
-
-          <div className="md:col-span-2 flex items-center gap-1.5">
-            <ArrowUpDown
-              className="w-4 h-4 text-[var(--text-secondary)] shrink-0"
-              aria-hidden="true"
-            />
-            <label htmlFor="sort-runs" className="sr-only">
-              Sort runs
-            </label>
-            <select
-              id="sort-runs"
-              value={sortBy}
-              onChange={(e) => setSortBy(e.target.value as "newest" | "oldest" | "risk")}
-              className="w-full px-3 py-2 rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-surface)] text-sm text-[var(--text-primary)]"
-            >
-              <option value="newest">Newest</option>
-              <option value="oldest">Oldest</option>
-              <option value="risk">Highest risk</option>
-            </select>
-          </div>
-        </div>
-      </Card>
-
-      {/* Runs Table */}
-      <Card>
+        {/* One dense table — no cards */}
         {loading ? (
-          <TableSkeleton rows={5} />
+          <div className="border border-[var(--color-border)] rounded-[var(--radius)] bg-[var(--color-surface)] p-[var(--space-4)]">
+            <Skeleton lines={6} />
+          </div>
         ) : reports.length === 0 ? (
-          <EmptyState
-            icon={<History className="w-5 h-5" aria-hidden="true" />}
-            title="No runs recorded yet"
-            description="Run your first Terraform drift scan to start building history."
-            action={
-              <ButtonLink href="/pipeline" variant="primary" size="sm">
-                Run scan
-              </ButtonLink>
-            }
-          />
+          <div className="border border-[var(--color-border)] rounded-[var(--radius)] bg-[var(--color-surface)]">
+            <EmptyState
+              title="No runs yet"
+              description="Run your first Terraform scan to populate history."
+              action={
+                <ButtonLink href="/pipeline" variant="primary" size="md">
+                  Run scan
+                </ButtonLink>
+              }
+            />
+          </div>
         ) : filtered.length === 0 ? (
-          <EmptyState
-            title="No matching runs"
-            description="Try clearing your search query or adjusting the risk and status filters."
-            action={
-              <Button
-                variant="secondary"
-                size="sm"
-                onClick={() => {
-                  setSearchQuery("");
-                  setRiskFilter("ALL");
-                  setStatusFilter("ALL");
-                }}
-              >
-                Clear filters
-              </Button>
-            }
-          />
+          <div className="border border-[var(--color-border)] rounded-[var(--radius)] bg-[var(--color-surface)]">
+            <EmptyState
+              title="No matching runs"
+              description="Clear search or change the risk and status filters."
+              action={
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => {
+                    setQuery("");
+                    setRiskFilter("ALL");
+                    setStatusFilter("ALL");
+                  }}
+                >
+                  Clear filters
+                </Button>
+              }
+            />
+          </div>
         ) : (
-          <TableContainer>
-            <table className="w-full text-left border-collapse text-sm">
-              <thead>
-                <tr className="border-b border-[var(--border-default)] bg-[var(--bg-page)] text-xs font-medium text-[var(--text-secondary)]">
-                  <th className="py-2.5 px-5">Run ID</th>
-                  <th className="py-2.5 px-4">Plan</th>
-                  <th className="py-2.5 px-4">Status</th>
-                  <th className="py-2.5 px-4">Risk</th>
-                  <th className="py-2.5 px-4">Drift</th>
-                  <th className="py-2.5 px-4">Duration</th>
-                  <th className="py-2.5 px-4">Started</th>
-                  <th className="py-2.5 px-5 text-right">Actions</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[var(--border-default)]">
-                {filtered.map((r) => (
-                  <tr key={r.id} className="hover:bg-[var(--bg-hover)] transition-colors">
-                    <td className="py-3 px-5 font-code text-xs sm:text-sm font-medium text-[var(--text-primary)] whitespace-nowrap">
-                      <Link href={`/reports/${r.id}`} className="hover:underline">
-                        {r.id}
+          <DataTable>
+            <DataTableHead>
+              <tr>
+                <DataTableTh>Run ID</DataTableTh>
+                <DataTableTh>Plan</DataTableTh>
+                <DataTableTh>Status</DataTableTh>
+                <DataTableTh>Risk</DataTableTh>
+                <DataTableTh>Resources</DataTableTh>
+                <DataTableTh>AI mode</DataTableTh>
+                <DataTableTh>Duration</DataTableTh>
+                <DataTableTh>Started</DataTableTh>
+                <DataTableTh align="right">Actions</DataTableTh>
+              </tr>
+            </DataTableHead>
+            <tbody>
+              {filtered.map((run) => {
+                const statusKey = getRunStatusKey(run);
+                return (
+                  <tr
+                    key={run.id}
+                    className="hover:bg-[var(--color-hover)] transition-colors"
+                  >
+                    <DataTableTd className="font-code text-[length:var(--text-xs)] whitespace-nowrap">
+                      <Link
+                        href={`/reports/${run.id}`}
+                        className="text-[var(--color-accent)] hover:underline font-medium"
+                      >
+                        {run.id}
                       </Link>
-                    </td>
-                    <td className="py-3 px-4 font-code text-xs text-[var(--text-secondary)] max-w-[200px] truncate">
-                      {r.plan_name}
-                    </td>
-                    <td className="py-3 px-4">
-                      <Badge variant="status" status={r.status} size="sm" />
-                    </td>
-                    <td className="py-3 px-4">
-                      {r.drift_report ? (
-                        <Badge variant="risk" risk={r.drift_report.overall_risk} size="sm" />
+                    </DataTableTd>
+                    <DataTableTd className="font-code text-[length:var(--text-xs)] text-[var(--color-text)] max-w-[220px] truncate">
+                      {run.plan_name}
+                    </DataTableTd>
+                    <DataTableTd>
+                      <StatusText status={statusKey} />
+                    </DataTableTd>
+                    <DataTableTd>
+                      {run.drift_report ? (
+                        <RiskLabel risk={run.drift_report.overall_risk} />
                       ) : (
-                        <span className="text-[var(--text-secondary)]">—</span>
+                        <span className="text-[var(--color-text-muted)]">—</span>
                       )}
-                    </td>
-                    <td className="py-3 px-4 tabular-nums text-[var(--text-primary)]">
-                      {r.drift_report?.total_resources_drifted ?? 0}
-                    </td>
-                    <td className="py-3 px-4 tabular-nums text-[var(--text-secondary)] whitespace-nowrap">
-                      {formatRunDuration(r.created_at, r.completed_at)}
-                    </td>
-                    <td className="py-3 px-4 tabular-nums text-[var(--text-secondary)] whitespace-nowrap">
-                      {formatTimestamp(r.created_at)}
-                    </td>
-                    <td className="py-3 px-5 text-right">
-                      <div className="inline-flex items-center gap-2">
-                        {r.pr_result?.pr_url &&
-                          r.status === "SUCCESS" &&
-                          r.pr_result.action !== "SIMULATED_PR" && (
-                            <a
-                              href={r.pr_result.pr_url}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              aria-label={`Open pull request for ${r.id}`}
-                              className="p-1.5 rounded-[6px] text-[var(--action-primary)] hover:bg-[var(--bg-subtle)]"
-                            >
-                              <GitPullRequest className="w-4 h-4" aria-hidden="true" />
-                              <span className="sr-only">
-                                <ExternalLink className="w-3 h-3" />
-                              </span>
-                            </a>
-                          )}
+                    </DataTableTd>
+                    <DataTableTd className="tabular-nums text-[length:var(--text-xs)]">
+                      {run.drift_report?.total_resources_drifted ?? 0}
+                    </DataTableTd>
+                    <DataTableTd className="text-[length:var(--text-xs)] text-[var(--color-text-muted)]">
+                      {run.llm_provider === "mock" ? "Simulated" : run.llm_provider}
+                    </DataTableTd>
+                    <DataTableTd className="tabular-nums font-code text-[length:var(--text-xs)] text-[var(--color-text-muted)] whitespace-nowrap">
+                      {formatRunDuration(run.created_at, run.completed_at)}
+                    </DataTableTd>
+                    <DataTableTd className="tabular-nums text-[length:var(--text-xs)] text-[var(--color-text-muted)] whitespace-nowrap">
+                      {formatTimestamp(run.created_at)}
+                    </DataTableTd>
+                    <DataTableTd align="right" className="whitespace-nowrap">
+                      <div className="inline-flex items-center gap-[var(--space-2)]">
                         <Link
-                          href={`/reports/${r.id}`}
-                          className="text-sm font-medium text-[var(--action-primary)] hover:underline px-1.5"
+                          href={`/reports/${run.id}`}
+                          className="text-[length:var(--text-xs)] font-medium text-[var(--color-accent)] hover:underline"
                         >
                           Open
                         </Link>
                         <button
                           type="button"
-                          aria-label={`Delete run ${r.id}`}
-                          onClick={() => setDeleteTarget(r)}
-                          className="p-1.5 rounded-[6px] text-[var(--text-secondary)] hover:text-[var(--status-critical)] hover:bg-[var(--status-critical-bg)] cursor-pointer transition-colors"
+                          onClick={() => setDeleteTarget(run)}
+                          aria-label={`Delete ${run.id}`}
+                          className="text-[length:var(--text-xs)] font-medium text-[var(--color-danger)] hover:underline cursor-pointer"
                         >
-                          <Trash2 className="w-4 h-4" aria-hidden="true" />
+                          Delete
                         </button>
                       </div>
-                    </td>
+                    </DataTableTd>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </TableContainer>
+                );
+              })}
+            </tbody>
+          </DataTable>
         )}
-      </Card>
+      </div>
 
-      <ConfirmDialog
+      <Dialog
         open={Boolean(deleteTarget)}
-        title="Delete scan run?"
+        title="Delete run?"
         description={
           deleteTarget
-            ? `This permanently removes ${deleteTarget.id} (${deleteTarget.plan_name}) from run history. This cannot be undone.`
+            ? `Permanently delete ${deleteTarget.id} (${deleteTarget.plan_name}) from run history?`
             : ""
         }
-        confirmLabel="Delete run"
+        confirmLabel="Delete"
         danger
         busy={deleting}
-        onConfirm={handleConfirmDelete}
+        onConfirm={confirmDelete}
         onCancel={() => setDeleteTarget(null)}
       />
     </div>
@@ -398,7 +348,13 @@ function RunHistoryContent() {
 
 export default function RunHistoryPage() {
   return (
-    <Suspense fallback={<TableSkeleton rows={5} />}>
+    <Suspense
+      fallback={
+        <div className="app-container py-[var(--space-6)]">
+          <Skeleton lines={6} />
+        </div>
+      }
+    >
       <RunHistoryContent />
     </Suspense>
   );
