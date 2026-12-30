@@ -1,54 +1,81 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
-import {
-  Check,
-  CheckCircle2,
-  Cpu,
-  GitBranch,
-  Key,
-  Save,
-  Shield,
-  ShieldAlert,
-  Sliders,
-} from "lucide-react";
+import React, { useEffect, useState } from "react";
+import { Check, Save } from "lucide-react";
 import { Badge } from "@/components/ui/Badge";
-import { fetchConfig, updateConfig } from "@/lib/api";
-import { ConfigResponse } from "@/lib/types";
+import { Button } from "@/components/ui/Button";
+import { Card, CardHeader } from "@/components/ui/Card";
+import { ErrorState } from "@/components/ui/ErrorState";
+import { Skeleton } from "@/components/ui/Skeleton";
+import {
+  fetchConfig,
+  getStoredAdminKey,
+  setStoredAdminKey,
+  updateConfig,
+} from "@/lib/api";
+import type { ConfigResponse } from "@/lib/types";
+
+function SecretStatus({ configured }: { configured?: boolean }) {
+  return (
+    <Badge
+      variant="status"
+      status={configured ? "PASS" : "NOT_RUN"}
+      size="sm"
+    >
+      {configured ? "Configured" : "Not set"}
+    </Badge>
+  );
+}
 
 export default function SettingsPage() {
   const [config, setConfig] = useState<ConfigResponse | null>(null);
   const [loading, setLoading] = useState(true);
-  const [saved, setSaved] = useState(false);
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [saved, setSaved] = useState(false);
 
-  // Form states
   const [llmProvider, setLlmProvider] = useState("mock");
   const [llmModel, setLlmModel] = useState("gemini-2.5-flash");
   const [githubRepo, setGithubRepo] = useState("");
   const [geminiKey, setGeminiKey] = useState("");
   const [openaiKey, setOpenaiKey] = useState("");
   const [githubToken, setGithubToken] = useState("");
+  const [adminKey, setAdminKey] = useState("");
 
   useEffect(() => {
+    let active = true;
+    const storedKey = getStoredAdminKey();
+    if (storedKey) {
+      queueMicrotask(() => setAdminKey(storedKey));
+    }
     fetchConfig()
       .then((data) => {
+        if (!active) return;
         setConfig(data);
         setLlmProvider(data.llm_provider);
         setLlmModel(data.llm_model);
         setGithubRepo(data.github_repository);
-        setError(null);
+        setLoadError(null);
       })
-      .catch((err) => setError(err.message))
-      .finally(() => setLoading(false));
+      .catch((err) => {
+        if (active) setLoadError(err instanceof Error ? err.message : "Failed to load settings.");
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
   }, []);
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     setSaving(true);
     setSaveError(null);
+    setSaved(false);
+    setStoredAdminKey(adminKey);
+
     try {
       const updated = await updateConfig({
         llm_provider: llmProvider,
@@ -63,9 +90,9 @@ export default function SettingsPage() {
       setOpenaiKey("");
       setGithubToken("");
       setSaved(true);
-      setTimeout(() => setSaved(false), 3000);
-    } catch (err: any) {
-      setSaveError(err?.message || "Failed to save settings.");
+      setTimeout(() => setSaved(false), 3500);
+    } catch (err) {
+      setSaveError(err instanceof Error ? err.message : "Could not save settings.");
     } finally {
       setSaving(false);
     }
@@ -73,214 +100,255 @@ export default function SettingsPage() {
 
   if (loading) {
     return (
-      <div className="flex-1 p-8 text-center font-mono text-xs text-[#71717a]">
-        Loading IaC Sentinal system policies & credentials...
+      <div className="space-y-4 max-w-4xl">
+        <Skeleton className="h-8 w-48" />
+        <Skeleton className="h-52 w-full" />
+        <Skeleton className="h-52 w-full" />
       </div>
     );
   }
 
   return (
-    <div className="flex-1 p-4 lg:p-8 max-w-[1200px] w-full mx-auto space-y-6">
-      {/* Title */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-white/[0.08] pb-4">
+    <div className="space-y-6 max-w-4xl">
+      {/* Header */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <div className="text-[10px] font-mono tracking-[0.2em] text-[#71717a] uppercase">
-            GOVERNANCE & CONTROLS // SYSTEM SETTINGS
-          </div>
-          <h1 className="text-xl lg:text-2xl font-mono font-bold tracking-tight text-white flex items-center gap-2 mt-1">
-            <span className="w-2 h-5 bg-[#e61919]" />
-            CONFIGURATION & RISK POLICIES
+          <h1 className="text-2xl font-semibold tracking-tight text-[var(--text-primary)]">
+            Settings
           </h1>
+          <p className="text-sm text-[var(--text-secondary)] mt-0.5">
+            Configure AI providers, GitHub integration, and review the enforced risk policy.
+          </p>
         </div>
 
         {saved && (
-          <div className="flex items-center gap-2 px-3 py-1.5 bg-[#22c55e]/15 border border-[#22c55e]/40 text-[#4ade80] text-xs font-mono">
-            <Check className="w-4 h-4" />
-            <span>POLICIES UPDATED FOR ACTIVE SESSION</span>
-          </div>
+          <Badge variant="status" status="PASS" size="md">
+            <Check className="w-3.5 h-3.5" aria-hidden="true" />
+            Saved for current session
+          </Badge>
         )}
       </div>
 
-      {(error || saveError) && (
-        <div className="tactical-panel p-3.5 border-l-4 border-l-[#e61919] bg-[#1a0a0a] font-mono text-xs text-[#ff6666]">
-          <strong>CONFIGURATION ERROR:</strong> {error || saveError}
-        </div>
+      {loadError && (
+        <ErrorState
+          offline
+          message={loadError}
+          onRetry={() => window.location.reload()}
+        />
       )}
 
-      <div className="tactical-panel p-3.5 border-l-4 border-l-[#f59e0b] bg-[#1a1409] font-mono text-xs text-[#fcd34d]">
-        <strong>RUNTIME SESSION SCOPE:</strong> Changes saved here update the active backend process in memory. For permanent persistence across restarts or Vercel serverless cold starts, set <code className="text-white">GEMINI_API_KEY</code>, <code className="text-white">OPENAI_API_KEY</code>, and <code className="text-white">GITHUB_TOKEN</code> in <code className="text-white">.env</code> or Vercel Environment Variables.
+      {saveError && <ErrorState title="Could not save settings" message={saveError} />}
+
+      <div className="rounded-[8px] border border-[var(--border-default)] bg-[var(--bg-subtle)] px-4 py-3 text-sm text-[var(--text-secondary)]">
+        Changes saved here apply to the running backend process in memory. For permanent
+        configuration, add values to your server <code className="font-code">.env</code> file
+        (see <code className="font-code">.env.example</code>). Secrets are never returned by the API.
       </div>
 
       <form onSubmit={handleSave} className="space-y-6">
-        {/* Section 1: AI Provider */}
-        <div className="tactical-panel p-5 space-y-4">
-          <div className="flex items-center justify-between border-b border-white/[0.08] pb-3 text-xs font-mono">
-            <div className="flex items-center gap-2">
-              <Cpu className="w-4 h-4 text-[#e61919]" />
-              <span className="font-bold text-white tracking-wider uppercase">
-                1. AI REASONING ENGINE SETTINGS
-              </span>
+        {/* Group 1: AI Provider */}
+        <Card>
+          <CardHeader>
+            <div>
+              <h2 className="text-base font-semibold text-[var(--text-primary)]">
+                AI analysis
+              </h2>
+              <p className="text-sm text-[var(--text-secondary)]">
+                Choose which model explains drift and suggests Terraform patches.
+              </p>
             </div>
-            <span className="text-[10px] text-[#71717a]">LLM ORCHESTRATOR</span>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 font-mono text-xs">
+          </CardHeader>
+          <div className="p-5 grid grid-cols-1 md:grid-cols-2 gap-4">
             <div className="space-y-1.5">
-              <label htmlFor="settings-llm-provider" className="text-[10px] uppercase text-[#71717a] block">
-                ACTIVE PROVIDER
+              <label htmlFor="settings-provider" className="text-sm font-medium text-[var(--text-primary)] block">
+                Provider
               </label>
               <select
-                id="settings-llm-provider"
+                id="settings-provider"
                 value={llmProvider}
                 onChange={(e) => setLlmProvider(e.target.value)}
-                className="w-full bg-[#0a0a0a] border border-white/10 text-white p-2.5 focus:border-[#e61919] outline-none"
+                className="w-full px-3 py-2 rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-surface)] text-sm text-[var(--text-primary)]"
               >
-                <option value="mock">Deterministic Mock (High-Fidelity Offline Mode)</option>
-                <option value="gemini">Google Gemini (Recommended)</option>
+                <option value="mock">Simulated (offline mock)</option>
+                <option value="gemini">Google Gemini</option>
                 <option value="openai">OpenAI</option>
               </select>
             </div>
 
             <div className="space-y-1.5">
-              <label htmlFor="settings-llm-model" className="text-[10px] uppercase text-[#71717a] block">
-                MODEL IDENTIFIER
+              <label htmlFor="settings-model" className="text-sm font-medium text-[var(--text-primary)] block">
+                Model identifier
               </label>
               <input
-                id="settings-llm-model"
+                id="settings-model"
                 type="text"
                 value={llmModel}
                 onChange={(e) => setLlmModel(e.target.value)}
-                placeholder="e.g. gemini-2.5-flash or gpt-4o"
-                className="w-full bg-[#0a0a0a] border border-white/10 text-white p-2.5 focus:border-[#e61919] outline-none"
+                placeholder="gemini-2.5-flash"
+                className="w-full px-3 py-2 rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-surface)] text-sm font-code text-[var(--text-primary)]"
               />
             </div>
-          </div>
 
-          {/* Keys */}
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 font-mono text-xs pt-2">
             <div className="space-y-1.5">
-              <div className="flex items-center justify-between">
-                <label htmlFor="settings-gemini-key" className="text-[10px] uppercase text-[#71717a]">
-                  GEMINI API KEY
+              <div className="flex items-center justify-between gap-2">
+                <label htmlFor="settings-gemini-key" className="text-sm font-medium text-[var(--text-primary)]">
+                  Gemini API key
                 </label>
-                <span className={`text-[10px] ${config?.has_gemini_key ? "text-[#22c55e]" : "text-[#71717a]"}`}>
-                  {config?.has_gemini_key ? "SET IN ENVIRONMENT" : "NOT CONFIGURED"}
-                </span>
+                <SecretStatus configured={config?.has_gemini_key} />
               </div>
               <input
                 id="settings-gemini-key"
                 type="password"
+                autoComplete="off"
                 value={geminiKey}
                 onChange={(e) => setGeminiKey(e.target.value)}
-                placeholder="Leave blank to keep existing key"
-                className="w-full bg-[#0a0a0a] border border-white/10 text-white p-2.5 focus:border-[#e61919] outline-none"
+                placeholder="Enter a new key to replace"
+                className="w-full px-3 py-2 rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-surface)] text-sm text-[var(--text-primary)]"
               />
             </div>
 
             <div className="space-y-1.5">
-              <div className="flex items-center justify-between">
-                <label htmlFor="settings-openai-key" className="text-[10px] uppercase text-[#71717a]">
-                  OPENAI API KEY
+              <div className="flex items-center justify-between gap-2">
+                <label htmlFor="settings-openai-key" className="text-sm font-medium text-[var(--text-primary)]">
+                  OpenAI API key
                 </label>
-                <span className={`text-[10px] ${config?.has_openai_key ? "text-[#22c55e]" : "text-[#71717a]"}`}>
-                  {config?.has_openai_key ? "SET IN ENVIRONMENT" : "NOT CONFIGURED"}
-                </span>
+                <SecretStatus configured={config?.has_openai_key} />
               </div>
               <input
                 id="settings-openai-key"
                 type="password"
+                autoComplete="off"
                 value={openaiKey}
                 onChange={(e) => setOpenaiKey(e.target.value)}
-                placeholder="Leave blank to keep existing key"
-                className="w-full bg-[#0a0a0a] border border-white/10 text-white p-2.5 focus:border-[#e61919] outline-none"
+                placeholder="Enter a new key to replace"
+                className="w-full px-3 py-2 rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-surface)] text-sm text-[var(--text-primary)]"
               />
             </div>
           </div>
-        </div>
+        </Card>
 
-        {/* Section 2: GitHub Integration */}
-        <div className="tactical-panel p-5 space-y-4">
-          <div className="flex items-center justify-between border-b border-white/[0.08] pb-3 text-xs font-mono">
-            <div className="flex items-center gap-2">
-              <GitBranch className="w-4 h-4 text-[#3b82f6]" />
-              <span className="font-bold text-white tracking-wider uppercase">
-                2. GITHUB PULL REQUEST AUTOMATION
-              </span>
+        {/* Group 2: GitHub Integration */}
+        <Card>
+          <CardHeader>
+            <div>
+              <h2 className="text-base font-semibold text-[var(--text-primary)]">
+                GitHub integration
+              </h2>
+              <p className="text-sm text-[var(--text-secondary)]">
+                Target repository where validated remediation branches and Pull Requests are opened.
+              </p>
             </div>
-            <span className="text-[10px] text-[#71717a]">VCS INTEGRATION</span>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 font-mono text-xs">
+          </CardHeader>
+          <div className="p-5 grid grid-cols-1 md:grid-cols-2 gap-4">
             <div className="space-y-1.5">
-              <label htmlFor="settings-github-repo" className="text-[10px] uppercase text-[#71717a] block">
-                TARGET REPOSITORY (OWNER/REPO)
+              <label htmlFor="settings-repo" className="text-sm font-medium text-[var(--text-primary)] block">
+                Repository (owner/repo)
               </label>
               <input
-                id="settings-github-repo"
+                id="settings-repo"
                 type="text"
                 value={githubRepo}
                 onChange={(e) => setGithubRepo(e.target.value)}
-                placeholder="DevRushi-engg/IaC-Sentinal"
-                className="w-full bg-[#0a0a0a] border border-white/10 text-white p-2.5 focus:border-[#e61919] outline-none"
+                placeholder="owner/repo"
+                className="w-full px-3 py-2 rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-surface)] text-sm font-code text-[var(--text-primary)]"
               />
             </div>
 
             <div className="space-y-1.5">
-              <div className="flex items-center justify-between">
-                <label htmlFor="settings-github-token" className="text-[10px] uppercase text-[#71717a]">
-                  GITHUB TOKEN (PAT)
+              <div className="flex items-center justify-between gap-2">
+                <label htmlFor="settings-github-token" className="text-sm font-medium text-[var(--text-primary)]">
+                  GitHub token
                 </label>
-                <span className={`text-[10px] ${config?.has_github_token ? "text-[#22c55e]" : "text-[#71717a]"}`}>
-                  {config?.has_github_token ? "SET IN ENVIRONMENT" : "NOT CONFIGURED"}
-                </span>
+                <SecretStatus configured={config?.has_github_token} />
               </div>
               <input
                 id="settings-github-token"
                 type="password"
+                autoComplete="off"
                 value={githubToken}
                 onChange={(e) => setGithubToken(e.target.value)}
-                placeholder="ghp_..."
-                className="w-full bg-[#0a0a0a] border border-white/10 text-white p-2.5 focus:border-[#e61919] outline-none"
+                placeholder="Enter a new token to replace"
+                className="w-full px-3 py-2 rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-surface)] text-sm text-[var(--text-primary)]"
               />
             </div>
-          </div>
-        </div>
 
-        {/* Section 3: Risk Policy Matrix (Read-only Guardrails Display) */}
-        <div className="tactical-panel p-5 space-y-4">
-          <div className="flex items-center justify-between border-b border-white/[0.08] pb-3 text-xs font-mono">
-            <div className="flex items-center gap-2">
-              <ShieldAlert className="w-4 h-4 text-[#e61919]" />
-              <span className="font-bold text-white tracking-wider uppercase">
-                3. DETERMINISTIC RISK CLASSIFICATION POLICY
+            <div className="md:col-span-2 text-xs text-[var(--text-secondary)]">
+              Default Terraform workspace:{" "}
+              <span className="font-code text-[var(--text-primary)]">
+                {config?.default_terraform_dir || "Not set"}
               </span>
             </div>
-            <span className="text-[10px] text-[#22c55e]">ENFORCED IN CODE</span>
           </div>
+        </Card>
 
-          <div className="space-y-3 font-mono text-xs">
+        {/* Group 3: Admin Authentication */}
+        <Card>
+          <CardHeader>
             <div>
-              <span className="text-[10px] uppercase text-[#71717a] block mb-1">
-                AUTOMATIC CRITICAL ACTIONS (MANDATES QUARANTINE & REVIEW)
-              </span>
+              <h2 className="text-base font-semibold text-[var(--text-primary)]">
+                Admin access
+              </h2>
+              <p className="text-sm text-[var(--text-secondary)]">
+                Stored only in this browser tab session and sent as{" "}
+                <code className="font-code">X-Admin-Key</code> for write actions.
+              </p>
+            </div>
+            <SecretStatus configured={config?.admin_auth_required} />
+          </CardHeader>
+          <div className="p-5">
+            <label htmlFor="settings-admin-key" className="text-sm font-medium text-[var(--text-primary)] block mb-1.5">
+              Admin key (optional unless server requires it)
+            </label>
+            <input
+              id="settings-admin-key"
+              type="password"
+              autoComplete="off"
+              value={adminKey}
+              onChange={(e) => setAdminKey(e.target.value)}
+              placeholder={
+                config?.admin_auth_required
+                  ? "Required to save changes or delete runs"
+                  : "Not enforced on localhost"
+              }
+              className="w-full max-w-md px-3 py-2 rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-surface)] text-sm text-[var(--text-primary)]"
+            />
+          </div>
+        </Card>
+
+        {/* Group 4: Enforced Risk Policy (Read-only) */}
+        <Card>
+          <CardHeader>
+            <div>
+              <h2 className="text-base font-semibold text-[var(--text-primary)]">
+                Risk policy
+              </h2>
+              <p className="text-sm text-[var(--text-secondary)]">
+                Enforced deterministically in backend code (not editable from the browser).
+              </p>
+            </div>
+          </CardHeader>
+          <div className="p-5 space-y-4 text-sm">
+            <div>
+              <div className="text-xs font-medium text-[var(--text-secondary)] mb-2">
+                Critical actions (always quarantined)
+              </div>
               <div className="flex flex-wrap gap-2">
-                {config?.critical_actions.map((act) => (
-                  <Badge key={act} variant="risk" risk="CRITICAL">
+                {(config?.critical_actions || []).map((act) => (
+                  <Badge key={act} variant="risk" risk="CRITICAL" size="sm">
                     {act}
                   </Badge>
                 ))}
               </div>
             </div>
-
-            <div className="pt-2">
-              <span className="text-[10px] uppercase text-[#71717a] block mb-1">
-                INHERENTLY HIGH RISK RESOURCES (IAM, NETWORKING, DATA STORES)
-              </span>
+            <div>
+              <div className="text-xs font-medium text-[var(--text-secondary)] mb-2">
+                High-risk resource types
+              </div>
               <div className="flex flex-wrap gap-2">
-                {config?.high_risk_resources.map((res) => (
+                {(config?.high_risk_resources || []).map((res) => (
                   <span
                     key={res}
-                    className="px-2 py-1 bg-[#1a1a1e] border border-white/10 text-[11px] text-[#eaeaea]"
+                    className="font-code text-xs px-2.5 py-1 rounded-[6px] bg-[var(--bg-subtle)] border border-[var(--border-default)] text-[var(--text-primary)]"
                   >
                     {res}
                   </span>
@@ -288,18 +356,13 @@ export default function SettingsPage() {
               </div>
             </div>
           </div>
-        </div>
+        </Card>
 
-        {/* Save Button */}
-        <div className="flex justify-end pt-2">
-          <button
-            type="submit"
-            disabled={saving}
-            className="px-6 py-2.5 bg-[#e61919] hover:bg-[#c91414] disabled:opacity-50 text-white font-mono text-xs font-bold tracking-[0.15em] uppercase flex items-center gap-2 shadow-[0_0_20px_rgba(230,25,25,0.3)] transition-all"
-          >
-            <Save className="w-4 h-4" />
-            <span>{saving ? "SAVING..." : "SAVE CONFIGURATION"}</span>
-          </button>
+        <div className="flex justify-end">
+          <Button type="submit" variant="primary" size="md" disabled={saving || Boolean(loadError)}>
+            <Save className="w-4 h-4" aria-hidden="true" />
+            {saving ? "Saving…" : "Save settings"}
+          </Button>
         </div>
       </form>
     </div>
