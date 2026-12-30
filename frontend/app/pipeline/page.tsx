@@ -1,24 +1,12 @@
 "use client";
 
 import React, { useEffect, useRef, useState } from "react";
-import {
-  AlertTriangle,
-  ArrowRight,
-  CheckCircle2,
-  Cloud,
-  ExternalLink,
-  FileJson,
-  FolderGit2,
-  GitPullRequest,
-  Play,
-  RotateCcw,
-  UploadCloud,
-} from "lucide-react";
-import { Badge } from "@/components/ui/Badge";
+import { PageHeader } from "@/components/ui/PageHeader";
 import { Button, ButtonLink } from "@/components/ui/Button";
-import { Card, CardHeader } from "@/components/ui/Card";
+import { FormField } from "@/components/ui/FormField";
+import { RiskLabel } from "@/components/ui/RiskLabel";
+import { StatusText } from "@/components/ui/StatusText";
 import { ErrorState } from "@/components/ui/ErrorState";
-import { Stepper, type StepItem } from "@/components/ui/Stepper";
 import {
   fetchConfig,
   fetchFixtures,
@@ -29,6 +17,7 @@ import {
   triggerTargetScan,
   uploadPlanFile,
 } from "@/lib/api";
+import { formatDurationMs, getRunStatusKey } from "@/lib/format";
 import type {
   FixtureInfo,
   JsonValue,
@@ -36,18 +25,18 @@ import type {
   StageUpdatePayload,
 } from "@/lib/types";
 
-const BASE_STAGES: Array<{ id: number; title: string; description: string }> = [
-  { id: 1, title: "Plan ingestion", description: "Parse Terraform plan JSON and list resource changes." },
-  { id: 2, title: "Risk scoring", description: "Classify risk deterministically and compute a SHA-256 fingerprint." },
-  { id: 3, title: "AI reasoning", description: "Generate explanation, root-cause hypothesis, and proposed patch." },
-  { id: 4, title: "Sandbox staging", description: "Copy Terraform files to an isolated temporary directory." },
-  { id: 5, title: "Validation checks", description: "Run format, syntax, and destructive-change guardrails." },
-  { id: 6, title: "GitHub pull request", description: "Check for duplicate PRs and create or simulate a review PR." },
-];
-
 type SourceMode = "sample" | "upload" | "live";
 
-const INITIAL_STEP_STATUS: Record<number, StepItem["status"]> = {
+const STAGES: Array<{ id: number; title: string }> = [
+  { id: 1, title: "Plan ingestion" },
+  { id: 2, title: "Risk scoring" },
+  { id: 3, title: "AI reasoning" },
+  { id: 4, title: "Sandbox staging" },
+  { id: 5, title: "Validation checks" },
+  { id: 6, title: "GitHub pull request" },
+];
+
+const INITIAL_STATUS: Record<number, string> = {
   1: "pending",
   2: "pending",
   3: "pending",
@@ -65,7 +54,7 @@ const TERMINAL_STATUSES = [
   "NEEDS_HUMAN_REVIEW",
 ];
 
-function inferFixtureRisk(filename: string, description: string): "LOW" | "MEDIUM" | "HIGH" | "CRITICAL" {
+function inferFixtureRisk(filename: string, description: string) {
   const text = `${filename} ${description}`.toLowerCase();
   if (text.includes("critical") || text.includes("delete") || text.includes("replace")) return "CRITICAL";
   if (text.includes("high") || text.includes("multiple")) return "HIGH";
@@ -80,7 +69,6 @@ export default function RunScanPage() {
 
   const [uploadedPlan, setUploadedPlan] = useState<Record<string, JsonValue> | null>(null);
   const [uploadedName, setUploadedName] = useState<string | null>(null);
-  const [uploadedMeta, setUploadedMeta] = useState<{ size: number; terraformVersion: string } | null>(null);
   const [uploadError, setUploadError] = useState<string | null>(null);
 
   const [targetRepo, setTargetRepo] = useState("");
@@ -90,15 +78,16 @@ export default function RunScanPage() {
   const [llmProvider, setLlmProvider] = useState("mock");
   const [dryRun, setDryRun] = useState(true);
 
-  const [backendOffline, setBackendOffline] = useState(false);
+  const [apiOffline, setApiOffline] = useState(false);
   const [launchError, setLaunchError] = useState<string | null>(null);
 
+  const [started, setStarted] = useState(false);
   const [isRunning, setIsRunning] = useState(false);
-  const [stageStatuses, setStageStatuses] = useState<Record<number, StepItem["status"]>>(INITIAL_STEP_STATUS);
+  const [stageStatuses, setStageStatuses] = useState<Record<number, string>>(INITIAL_STATUS);
   const [stageMessages, setStageMessages] = useState<Record<number, string>>({});
   const [stageLogs, setStageLogs] = useState<Record<number, string[]>>({});
-  const [stageStartMs, setStageStartMs] = useState<Record<number, number>>({});
   const [stageDurations, setStageDurations] = useState<Record<number, number>>({});
+  const [expandedLogs, setExpandedLogs] = useState<Record<number, boolean>>({});
   const [finalRecord, setFinalRecord] = useState<PipelineRunRecord | null>(null);
 
   const wsRef = useRef<WebSocket | null>(null);
@@ -121,7 +110,7 @@ export default function RunScanPage() {
     Promise.allSettled([fetchHealth(), fetchFixtures(), fetchConfig()]).then(
       ([healthRes, fixRes, cfgRes]) => {
         if (!active) return;
-        setBackendOffline(healthRes.status === "rejected");
+        setApiOffline(healthRes.status === "rejected");
         if (fixRes.status === "fulfilled") {
           setFixtures(fixRes.value);
           if (fixRes.value.length > 0 && !fixRes.value.some((f) => f.filename === "update_plan.json")) {
@@ -142,20 +131,21 @@ export default function RunScanPage() {
     };
   }, []);
 
-  const resetRun = () => {
+  const reset = () => {
     stopConnections();
+    setStarted(false);
     setIsRunning(false);
     setLaunchError(null);
-    setStageStatuses(INITIAL_STEP_STATUS);
+    setStageStatuses(INITIAL_STATUS);
     setStageMessages({});
     setStageLogs({});
-    setStageStartMs({});
     setStageDurations({});
+    setExpandedLogs({});
     stageStartRef.current = {};
     setFinalRecord(null);
   };
 
-  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
     setUploadError(null);
@@ -163,10 +153,6 @@ export default function RunScanPage() {
       const data = await uploadPlanFile(file);
       setUploadedPlan(data.plan_content);
       setUploadedName(file.name);
-      setUploadedMeta({
-        size: data.size,
-        terraformVersion: data.terraform_version || "unknown",
-      });
     } catch (err) {
       setUploadError(err instanceof Error ? err.message : "Failed to upload plan JSON.");
     }
@@ -175,7 +161,6 @@ export default function RunScanPage() {
   const syncFromRecord = (full: PipelineRunRecord) => {
     setFinalRecord(full);
     if (!TERMINAL_STATUSES.includes(full.status)) return;
-
     setIsRunning(false);
     if (pollRef.current) {
       clearInterval(pollRef.current);
@@ -196,12 +181,12 @@ export default function RunScanPage() {
         next[2] = "completed";
         next[3] = "completed";
         next[4] = "completed";
-        next[5] = "quarantined";
+        next[5] = "blocked";
         next[6] = "skipped";
       } else if (full.status === "NEEDS_HUMAN_REVIEW") {
         next[1] = "completed";
         next[2] = "completed";
-        next[3] = "failed";
+        next[3] = "needs_review";
         next[4] = "skipped";
         next[5] = "skipped";
         next[6] = "skipped";
@@ -210,7 +195,7 @@ export default function RunScanPage() {
         const failStage = runningEntry ? Number(runningEntry[0]) : 6;
         next[failStage] = "failed";
         if (full.error) {
-          setStageMessages((m) => ({ ...m, [failStage]: full.error || "Execution failed" }));
+          setStageMessages((m) => ({ ...m, [failStage]: full.error || "Failed" }));
         }
       } else if (full.status === "SUCCESS") {
         next[1] = "completed";
@@ -223,7 +208,6 @@ export default function RunScanPage() {
       return next;
     });
 
-    // Backfill stage logs from persisted record logs when WS missed events
     if (full.logs && full.logs.length > 0) {
       setStageLogs((prev) => {
         const next = { ...prev };
@@ -238,27 +222,26 @@ export default function RunScanPage() {
     }
   };
 
-  const startPollingFallback = (runId: string) => {
+  const startPolling = (runId: string) => {
     if (pollRef.current) return;
     pollRef.current = setInterval(async () => {
       try {
-        const full = await fetchReport(runId);
-        syncFromRecord(full);
+        syncFromRecord(await fetchReport(runId));
       } catch {
-        // Keep trying until terminal
+        // Keep polling until terminal
       }
     }, 1200);
   };
 
-  const handleStart = async () => {
-    resetRun();
+  const handleRun = async () => {
+    reset();
+    setStarted(true);
     setIsRunning(true);
-    setBackendOffline(false);
+    setApiOffline(false);
 
-    const now = Date.now();
-    stageStartRef.current = { 1: now };
-    setStageStartMs({ 1: now });
-    setStageStatuses({ ...INITIAL_STEP_STATUS, 1: "running" });
+    const startTs = Date.now();
+    stageStartRef.current = { 1: startTs };
+    setStageStatuses({ ...INITIAL_STATUS, 1: "running" });
 
     try {
       const record =
@@ -280,23 +263,17 @@ export default function RunScanPage() {
             });
 
       setFinalRecord(record);
-
       if (TERMINAL_STATUSES.includes(record.status)) {
         syncFromRecord(record);
         return;
       }
 
-      startPollingFallback(record.id);
+      startPolling(record.id);
 
       const apiBase = getApiBaseUrl();
-      let wsUrl: string;
-      if (apiBase) {
-        const wsProtocol = apiBase.startsWith("https") ? "wss:" : "ws:";
-        wsUrl = `${wsProtocol}//${apiBase.replace(/^https?:\/\//, "")}/ws/pipeline/${record.id}`;
-      } else {
-        const wsProtocol = window.location.protocol === "https:" ? "wss:" : "ws:";
-        wsUrl = `${wsProtocol}//${window.location.host}/ws/pipeline/${record.id}`;
-      }
+      const wsUrl = apiBase
+        ? `${apiBase.startsWith("https") ? "wss:" : "ws:"}//${apiBase.replace(/^https?:\/\//, "")}/ws/pipeline/${record.id}`
+        : `${window.location.protocol === "https:" ? "wss:" : "ws:"}//${window.location.host}/ws/pipeline/${record.id}`;
 
       const ws = new WebSocket(wsUrl);
       wsRef.current = ws;
@@ -304,54 +281,42 @@ export default function RunScanPage() {
       ws.onmessage = (event) => {
         try {
           const payload = JSON.parse(event.data) as StageUpdatePayload;
-          const stageNum = payload.stage;
-          const eventTs = Date.parse(payload.timestamp) || Date.now();
+          const n = payload.stage;
+          const ts = Date.parse(payload.timestamp) || Date.now();
 
-          if (stageNum > 0) {
-            if (payload.status === "running" && !stageStartRef.current[stageNum]) {
-              stageStartRef.current[stageNum] = eventTs;
-              setStageStartMs((p) => ({ ...p, [stageNum]: eventTs }));
-            } else if (
-              ["completed", "failed", "quarantined", "blocked"].includes(payload.status)
-            ) {
-              const started = stageStartRef.current[stageNum] || eventTs;
-              const elapsed = Math.max(0, eventTs - started);
-              setStageDurations((p) => ({ ...p, [stageNum]: elapsed }));
+          if (n > 0) {
+            if (payload.status === "running" && !stageStartRef.current[n]) {
+              stageStartRef.current[n] = ts;
+            } else if (["completed", "failed", "quarantined", "blocked"].includes(payload.status)) {
+              const s = stageStartRef.current[n] || ts;
+              setStageDurations((p) => ({ ...p, [n]: Math.max(0, ts - s) }));
             }
 
             setStageStatuses((prev) => {
-              const next = { ...prev, [stageNum]: payload.status as StepItem["status"] };
-              for (let i = 1; i < stageNum; i++) {
-                if (next[i] === "running" || next[i] === "pending") {
-                  next[i] = "completed";
-                }
+              const next = { ...prev, [n]: payload.status };
+              for (let i = 1; i < n; i++) {
+                if (next[i] === "running" || next[i] === "pending") next[i] = "completed";
               }
               return next;
             });
-            setStageMessages((prev) => ({ ...prev, [stageNum]: payload.message }));
+            setStageMessages((prev) => ({ ...prev, [n]: payload.message }));
             setStageLogs((prev) => ({
               ...prev,
-              [stageNum]: [
-                ...(prev[stageNum] || []),
-                `[${payload.status.toUpperCase()}] ${payload.message}`,
-              ],
+              [n]: [...(prev[n] || []), `[${payload.status}] ${payload.message}`],
             }));
           } else if (payload.status === "failed") {
             setStageStatuses((prev) => ({ ...prev, 1: "failed" }));
             setStageMessages((prev) => ({ ...prev, 1: payload.message }));
           }
 
-          const isTerminal =
-            (stageNum === 6 &&
-              ["completed", "failed", "quarantined", "blocked", "skipped"].includes(
-                payload.status
-              )) ||
+          const terminal =
+            (n === 6 && ["completed", "failed", "quarantined", "blocked", "skipped"].includes(payload.status)) ||
             ["quarantined", "blocked", "failed"].includes(payload.status) ||
-            (stageNum === 2 && payload.message.toLowerCase().includes("no drift"));
+            (n === 2 && payload.message.toLowerCase().includes("no drift"));
 
-          if (isTerminal) {
+          if (terminal) {
             fetchReport(record.id)
-              .then((full) => syncFromRecord(full))
+              .then(syncFromRecord)
               .catch(() => setIsRunning(false));
           }
         } catch {
@@ -359,16 +324,16 @@ export default function RunScanPage() {
         }
       };
 
-      ws.onerror = () => startPollingFallback(record.id);
-      ws.onclose = () => startPollingFallback(record.id);
+      ws.onerror = () => startPolling(record.id);
+      ws.onclose = () => startPolling(record.id);
     } catch (err) {
       setIsRunning(false);
-      setStageStatuses({ ...INITIAL_STEP_STATUS, 1: "failed" });
+      setStageStatuses({ ...INITIAL_STATUS, 1: "failed" });
       setLaunchError(err instanceof Error ? err.message : "Could not start scan.");
     }
   };
 
-  const canStart =
+  const canRun =
     !isRunning &&
     (sourceMode === "sample"
       ? Boolean(selectedFixture)
@@ -376,413 +341,308 @@ export default function RunScanPage() {
       ? Boolean(uploadedPlan)
       : Boolean(terraformDir.trim()));
 
-  const stepItems: StepItem[] = BASE_STAGES.map((s) => ({
-    ...s,
-    status: stageStatuses[s.id],
-    message: stageMessages[s.id],
-    durationMs:
-      stageDurations[s.id] !== undefined
-        ? stageDurations[s.id]
-        : stageStatuses[s.id] === "running" && stageStartMs[s.id]
-        ? undefined
-        : undefined,
-    logs: stageLogs[s.id],
-  }));
+  const inputClass =
+    "w-full px-[var(--space-3)] py-[var(--space-2)] rounded-[var(--radius)] border border-[var(--color-border)] bg-[var(--color-surface)] text-[length:var(--text-sm)] text-[var(--color-text)]";
+
+  const finalKey = finalRecord && TERMINAL_STATUSES.includes(finalRecord.status)
+    ? getRunStatusKey(finalRecord)
+    : null;
 
   return (
-    <div className="space-y-6">
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-semibold tracking-tight text-[var(--text-primary)]">
-            Run scan
-          </h1>
-          <p className="text-sm text-[var(--text-secondary)] mt-0.5">
-            Choose a Terraform plan source, set options, and follow each validation stage in real time.
-          </p>
-        </div>
+    <div className="flex-1 flex flex-col">
+      <PageHeader
+        title="Run scan"
+        description="Choose a plan source, set options, and start a 6-stage drift check."
+        action={
+          started ? (
+            <Button variant="secondary" size="md" onClick={reset} disabled={isRunning}>
+              New scan
+            </Button>
+          ) : undefined
+        }
+      />
 
-        <div className="flex items-center gap-2">
-          <Button variant="secondary" size="md" onClick={resetRun} disabled={isRunning}>
-            <RotateCcw className="w-4 h-4" aria-hidden="true" />
-            Reset
-          </Button>
-          <Button variant="primary" size="md" onClick={handleStart} disabled={!canStart}>
-            <Play className="w-4 h-4" aria-hidden="true" />
-            {isRunning ? "Running…" : "Run scan"}
-          </Button>
-        </div>
-      </div>
+      <div className="app-container py-[var(--space-6)]">
+        <div className="max-w-[720px] space-y-[var(--space-6)]">
+          {apiOffline && (
+            <ErrorState
+              offline
+              message="Could not reach the backend API to load fixtures and settings."
+              onRetry={() => window.location.reload()}
+            />
+          )}
 
-      {backendOffline && (
-        <ErrorState
-          offline
-          message="Could not connect to the FastAPI backend to load fixtures and settings."
-          onRetry={() => window.location.reload()}
-        />
-      )}
+          {launchError && <ErrorState title="Scan could not start" message={launchError} />}
 
-      {launchError && <ErrorState title="Scan could not start" message={launchError} />}
-
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        {/* Left: 3-Step Configuration */}
-        <div className="lg:col-span-5 space-y-5">
-          {/* Step 1: Choose source */}
-          <Card>
-            <CardHeader>
-              <h2 className="text-base font-semibold text-[var(--text-primary)]">
-                1. Choose source
-              </h2>
-            </CardHeader>
-            <div className="p-5 space-y-4">
-              <div
-                role="tablist"
-                aria-label="Plan source"
-                className="grid grid-cols-3 gap-1.5 p-1 rounded-[6px] bg-[var(--bg-subtle)] border border-[var(--border-default)]"
-              >
-                {[
-                  { id: "sample" as const, label: "Sample plan", icon: FileJson },
-                  { id: "upload" as const, label: "Upload JSON", icon: UploadCloud },
-                  { id: "live" as const, label: "Live AWS", icon: Cloud },
-                ].map((tab) => {
-                  const Icon = tab.icon;
-                  const active = sourceMode === tab.id;
-                  return (
-                    <button
-                      key={tab.id}
-                      role="tab"
-                      type="button"
-                      aria-selected={active}
-                      onClick={() => {
-                        setSourceMode(tab.id);
-                        setLaunchError(null);
-                      }}
-                      className={`flex items-center justify-center gap-1.5 px-2 py-2 rounded-[5px] text-xs font-medium transition-colors cursor-pointer ${
-                        active
-                          ? "bg-[var(--bg-surface)] text-[var(--text-primary)] border border-[var(--border-default)]"
-                          : "text-[var(--text-secondary)] border border-transparent hover:text-[var(--text-primary)]"
-                      }`}
-                    >
-                      <Icon className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                      <span>{tab.label}</span>
-                    </button>
-                  );
-                })}
-              </div>
-
-              {sourceMode === "sample" && (
-                <div className="space-y-2">
-                  <p className="text-xs text-[var(--text-secondary)]">
-                    Simulated Terraform plans bundled with the project for offline testing.
-                  </p>
-                  <div className="space-y-2">
-                    {(fixtures.length > 0
-                      ? fixtures
-                      : [
-                          {
-                            filename: "update_plan.json",
-                            description: "S3 tag attribute drift",
-                            resource_count: 1,
-                            terraform_version: "1.7.0",
-                          },
-                        ]
-                    ).map((f) => {
-                      const active = selectedFixture === f.filename;
-                      return (
-                        <button
-                          key={f.filename}
-                          type="button"
-                          onClick={() => setSelectedFixture(f.filename)}
-                          className={`w-full text-left px-3.5 py-2.5 rounded-[6px] border transition-colors cursor-pointer flex items-center justify-between gap-3 ${
-                            active
-                              ? "border-[var(--action-primary)] bg-[var(--action-soft)]"
-                              : "border-[var(--border-default)] bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)]"
-                          }`}
-                        >
-                          <div className="min-w-0">
-                            <div className="font-code text-xs font-medium text-[var(--text-primary)] truncate">
-                              {f.filename}
-                            </div>
-                            <div className="text-xs text-[var(--text-secondary)] truncate">
-                              {f.description}
-                            </div>
-                          </div>
-                          <Badge
-                            variant="risk"
-                            risk={inferFixtureRisk(f.filename, f.description)}
-                            size="sm"
-                          />
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
-
-              {sourceMode === "upload" && (
-                <div className="space-y-3">
-                  <p className="text-xs text-[var(--text-secondary)]">
-                    Upload the JSON file generated by{" "}
-                    <code className="font-code px-1 py-0.5 bg-[var(--bg-subtle)] rounded-[4px]">
-                      terraform show -json tfplan
-                    </code>
-                    .
-                  </p>
-                  <label
-                    htmlFor="plan-file-input"
-                    className={`block border border-dashed rounded-[8px] px-4 py-8 text-center cursor-pointer transition-colors ${
-                      uploadedName
-                        ? "border-[var(--status-sync)] bg-[var(--status-sync-bg)]"
-                        : "border-[var(--border-strong)] bg-[var(--bg-page)] hover:border-[var(--action-primary)]"
-                    }`}
+          {/* Configuration column */}
+          {!started && (
+            <div className="border border-[var(--color-border)] rounded-[var(--radius)] bg-[var(--color-surface)] px-[var(--space-4)] divide-y divide-[var(--color-border)]">
+              <FormField label="Source" hint="Sample plans are simulated JSON files.">
+                <div className="space-y-[var(--space-3)]">
+                  <div
+                    role="tablist"
+                    aria-label="Plan source"
+                    className="inline-flex border border-[var(--color-border)] rounded-[var(--radius)] bg-[var(--color-subtle)] p-[var(--space-1)] gap-[var(--space-1)]"
                   >
-                    <UploadCloud
-                      className="w-6 h-6 mx-auto text-[var(--text-secondary)]"
-                      aria-hidden="true"
-                    />
-                    <span className="block text-sm font-medium text-[var(--text-primary)] mt-2">
-                      {uploadedName ? uploadedName : "Select a Terraform plan .json file"}
-                    </span>
-                    <span className="block text-xs text-[var(--text-secondary)] mt-1">
-                      {uploadedMeta
-                        ? `Terraform ${uploadedMeta.terraformVersion} · ${(uploadedMeta.size / 1024).toFixed(1)} KB`
-                        : "Only .json files up to your server limit"}
-                    </span>
-                    <input
-                      id="plan-file-input"
-                      type="file"
-                      accept=".json"
-                      onChange={handleFileUpload}
-                      className="sr-only"
-                    />
-                  </label>
-                  {uploadError && (
-                    <p className="text-xs text-[var(--status-critical)]">{uploadError}</p>
+                    {[
+                      { id: "sample" as const, label: "Sample" },
+                      { id: "upload" as const, label: "Upload" },
+                      { id: "live" as const, label: "Live AWS" },
+                    ].map((tab) => (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        role="tab"
+                        aria-selected={sourceMode === tab.id}
+                        onClick={() => {
+                          setSourceMode(tab.id);
+                          setLaunchError(null);
+                        }}
+                        className={`px-[var(--space-3)] py-[var(--space-1)] rounded-[var(--radius)] text-[length:var(--text-xs)] font-medium cursor-pointer ${
+                          sourceMode === tab.id
+                            ? "bg-[var(--color-surface)] text-[var(--color-text)] border border-[var(--color-border)]"
+                            : "text-[var(--color-text-muted)] border border-transparent hover:text-[var(--color-text)]"
+                        }`}
+                      >
+                        {tab.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  {sourceMode === "sample" && (
+                    <div className="border border-[var(--color-border)] rounded-[var(--radius)] divide-y divide-[var(--color-border)]">
+                      {(fixtures.length > 0
+                        ? fixtures
+                        : [
+                            {
+                              filename: "update_plan.json",
+                              description: "S3 bucket Environment tag update (Low Risk)",
+                              resource_count: 1,
+                              terraform_version: "1.7.0",
+                            },
+                          ]
+                      ).map((f) => {
+                        const active = selectedFixture === f.filename;
+                        return (
+                          <button
+                            key={f.filename}
+                            type="button"
+                            onClick={() => setSelectedFixture(f.filename)}
+                            className={`w-full text-left px-[var(--space-3)] py-[var(--space-2)] flex items-center justify-between gap-[var(--space-3)] cursor-pointer border-l-2 ${
+                              active
+                                ? "bg-[var(--color-accent-soft)] border-l-[var(--color-accent)]"
+                                : "bg-[var(--color-surface)] border-l-transparent hover:bg-[var(--color-hover)]"
+                            }`}
+                          >
+                            <span className="min-w-0">
+                              <span className="block font-code text-[length:var(--text-xs)] font-medium text-[var(--color-text)] truncate">
+                                {f.filename}
+                              </span>
+                              <span className="block text-[length:var(--text-xs)] text-[var(--color-text-muted)] truncate">
+                                {f.description}
+                              </span>
+                            </span>
+                            <RiskLabel risk={inferFixtureRisk(f.filename, f.description)} />
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {sourceMode === "upload" && (
+                    <div className="space-y-[var(--space-2)]">
+                      <input
+                        id="plan-upload"
+                        type="file"
+                        accept=".json"
+                        onChange={handleUpload}
+                        className={inputClass}
+                      />
+                      {uploadedName && (
+                        <p className="text-[length:var(--text-xs)] text-[var(--color-ok)] font-code">
+                          Loaded: {uploadedName}
+                        </p>
+                      )}
+                      {uploadError && (
+                        <p className="text-[length:var(--text-xs)] text-[var(--color-danger)]">
+                          {uploadError}
+                        </p>
+                      )}
+                    </div>
+                  )}
+
+                  {sourceMode === "live" && (
+                    <div className="space-y-[var(--space-2)]">
+                      <input
+                        type="text"
+                        aria-label="Terraform directory"
+                        value={terraformDir}
+                        onChange={(e) => setTerraformDir(e.target.value)}
+                        placeholder="MERIDIAN_TERRAFORM_DIR (allowlisted path)"
+                        className={`${inputClass} font-code`}
+                      />
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-[var(--space-2)]">
+                        <input
+                          type="text"
+                          aria-label="Target GitHub repository"
+                          value={targetRepo}
+                          onChange={(e) => setTargetRepo(e.target.value)}
+                          placeholder="owner/repo"
+                          className={`${inputClass} font-code`}
+                        />
+                        <input
+                          type="text"
+                          aria-label="Target base branch"
+                          value={targetBranch}
+                          onChange={(e) => setTargetBranch(e.target.value)}
+                          placeholder="main"
+                          className={`${inputClass} font-code`}
+                        />
+                      </div>
+                    </div>
                   )}
                 </div>
-              )}
+              </FormField>
 
-              {sourceMode === "live" && (
-                <div className="space-y-3">
-                  <div className="p-3 rounded-[6px] bg-[var(--bg-subtle)] border border-[var(--border-default)] text-xs text-[var(--text-secondary)] flex items-start gap-2">
-                    <FolderGit2 className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
-                    <span>
-                      Runs <code className="font-code text-[var(--text-primary)]">terraform plan</code>{" "}
-                      inside an allowlisted server directory. Never runs{" "}
-                      <code className="font-code text-[var(--text-primary)]">apply</code>.
-                    </span>
-                  </div>
-
-                  <div className="space-y-1">
-                    <label htmlFor="live-tf-dir" className="text-xs font-medium text-[var(--text-primary)] block">
-                      Terraform directory (allowlisted)
-                    </label>
-                    <input
-                      id="live-tf-dir"
-                      type="text"
-                      value={terraformDir}
-                      onChange={(e) => setTerraformDir(e.target.value)}
-                      placeholder="Set MERIDIAN_TERRAFORM_DIR in .env"
-                      className="w-full px-3 py-2 rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-surface)] text-sm font-code text-[var(--text-primary)]"
-                    />
-                  </div>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <div className="space-y-1">
-                      <label htmlFor="live-repo" className="text-xs font-medium text-[var(--text-primary)] block">
-                        GitHub repository
-                      </label>
-                      <input
-                        id="live-repo"
-                        type="text"
-                        value={targetRepo}
-                        onChange={(e) => setTargetRepo(e.target.value)}
-                        placeholder="owner/repo"
-                        className="w-full px-3 py-2 rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-surface)] text-sm font-code text-[var(--text-primary)]"
-                      />
-                    </div>
-                    <div className="space-y-1">
-                      <label htmlFor="live-branch" className="text-xs font-medium text-[var(--text-primary)] block">
-                        Base branch
-                      </label>
-                      <input
-                        id="live-branch"
-                        type="text"
-                        value={targetBranch}
-                        onChange={(e) => setTargetBranch(e.target.value)}
-                        placeholder="main"
-                        className="w-full px-3 py-2 rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-surface)] text-sm font-code text-[var(--text-primary)]"
-                      />
-                    </div>
-                  </div>
-                </div>
-              )}
-            </div>
-          </Card>
-
-          {/* Step 2: Choose options */}
-          <Card>
-            <CardHeader>
-              <h2 className="text-base font-semibold text-[var(--text-primary)]">
-                2. Choose options
-              </h2>
-            </CardHeader>
-            <div className="p-5 space-y-4">
-              <div className="space-y-1.5">
-                <label htmlFor="scan-llm-provider" className="text-sm font-medium text-[var(--text-primary)] block">
-                  AI analysis provider
-                </label>
+              <FormField
+                label="AI provider"
+                htmlFor="scan-provider"
+                hint="Falls back to simulated mode if no key is set."
+              >
                 <select
-                  id="scan-llm-provider"
+                  id="scan-provider"
                   value={llmProvider}
                   onChange={(e) => setLlmProvider(e.target.value)}
-                  className="w-full px-3 py-2 rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-surface)] text-sm text-[var(--text-primary)]"
+                  className={inputClass}
                 >
-                  <option value="mock">Simulated (offline deterministic mock)</option>
+                  <option value="mock">Simulated (offline mock)</option>
                   <option value="gemini">Google Gemini</option>
                   <option value="openai">OpenAI</option>
                 </select>
-                <p className="text-xs text-[var(--text-secondary)]">
-                  If an API key is missing, the backend falls back to simulated mode.
-                </p>
-              </div>
+              </FormField>
 
-              <label
+              <FormField
+                label="Dry run"
                 htmlFor="scan-dry-run"
-                className="flex items-start justify-between gap-4 p-3.5 rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-page)] cursor-pointer"
+                hint="Simulate the PR without pushing to GitHub."
               >
-                <div className="space-y-0.5">
-                  <div className="text-sm font-medium text-[var(--text-primary)]">
-                    Dry run (recommended)
-                  </div>
-                  <div className="text-xs text-[var(--text-secondary)]">
-                    Simulate the Pull Request payload without pushing branches to GitHub.
-                  </div>
-                </div>
-                <input
-                  id="scan-dry-run"
-                  type="checkbox"
-                  checked={dryRun}
-                  onChange={(e) => setDryRun(e.target.checked)}
-                  className="mt-1 w-4 h-4 accent-[var(--action-primary)]"
-                />
-              </label>
+                <label className="inline-flex items-center gap-[var(--space-2)] text-[length:var(--text-sm)] text-[var(--color-text)] cursor-pointer">
+                  <input
+                    id="scan-dry-run"
+                    type="checkbox"
+                    checked={dryRun}
+                    onChange={(e) => setDryRun(e.target.checked)}
+                  />
+                  <span>Enabled (recommended)</span>
+                </label>
+              </FormField>
 
-              <Button
-                variant="primary"
-                size="lg"
-                onClick={handleStart}
-                disabled={!canStart}
-                className="w-full"
-              >
-                <Play className="w-4 h-4" aria-hidden="true" />
-                {isRunning ? "Running 6 stages…" : "3. Run scan"}
-              </Button>
-            </div>
-          </Card>
-        </div>
-
-        {/* Right: Vertical 6-Stage Stepper + Outcome Card */}
-        <div className="lg:col-span-7 space-y-5">
-          {finalRecord && TERMINAL_STATUSES.includes(finalRecord.status) && (
-            <div
-              className={`rounded-[8px] border p-5 space-y-3 ${
-                finalRecord.status === "QUARANTINED" ||
-                finalRecord.status === "BLOCKED" ||
-                finalRecord.status === "NEEDS_HUMAN_REVIEW"
-                  ? "border-[var(--status-warning-border)] bg-[var(--status-warning-bg)]"
-                  : finalRecord.status === "FAILED"
-                  ? "border-[var(--status-critical-border)] bg-[var(--status-critical-bg)]"
-                  : "border-[var(--status-sync-border)] bg-[var(--status-sync-bg)]"
-              }`}
-            >
-              <div className="flex flex-wrap items-start justify-between gap-3">
-                <div className="flex items-start gap-2.5">
-                  {finalRecord.status === "SUCCESS" || finalRecord.status === "NO_DRIFT" ? (
-                    <CheckCircle2 className="w-5 h-5 text-[var(--status-sync)] shrink-0 mt-0.5" aria-hidden="true" />
-                  ) : (
-                    <AlertTriangle
-                      className={`w-5 h-5 shrink-0 mt-0.5 ${
-                        finalRecord.status === "FAILED"
-                          ? "text-[var(--status-critical)]"
-                          : "text-[var(--status-warning)]"
-                      }`}
-                      aria-hidden="true"
-                    />
-                  )}
-                  <div className="space-y-1">
-                    <h2 className="text-base font-semibold text-[var(--text-primary)]">
-                      {finalRecord.status === "QUARANTINED"
-                        ? "Quarantined — destructive change blocked"
-                        : finalRecord.status === "NEEDS_HUMAN_REVIEW"
-                        ? "Needs human review — no automated patch applied"
-                        : finalRecord.status === "NO_DRIFT"
-                        ? "No drift found"
-                        : finalRecord.status === "FAILED"
-                        ? "Scan failed"
-                        : "Run complete"}
-                    </h2>
-                    <p className="text-sm text-[var(--text-secondary)]">
-                      {finalRecord.status === "QUARANTINED"
-                        ? "This plan deletes or replaces infrastructure. Automated PR creation was stopped so a human engineer can review the Code vs Cloud diff and decide how to proceed."
-                        : finalRecord.status === "NEEDS_HUMAN_REVIEW"
-                        ? finalRecord.error || "AI analysis could not produce a safe automated patch. Inspect the drift manually."
-                        : finalRecord.status === "FAILED"
-                        ? finalRecord.error || "One of the pipeline stages failed."
-                        : finalRecord.status === "NO_DRIFT"
-                        ? "Checked resources already match your Terraform configuration."
-                        : finalRecord.pr_result?.action === "SIMULATED_PR"
-                        ? "Dry run completed. A simulated Pull Request payload is ready to inspect."
-                        : finalRecord.pr_result?.action === "SUPPRESSED_DUPLICATE"
-                        ? "An open Pull Request already exists for this drift fingerprint."
-                        : "Pull Request created and waiting for human approval."}
-                    </p>
-                  </div>
-                </div>
-
-                <ButtonLink href={`/reports/${finalRecord.id}`} variant="primary" size="sm">
-                  {finalRecord.status === "QUARANTINED" ? "Review quarantined diff" : "View run details"}
-                  <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
-                </ButtonLink>
+              <div className="py-[var(--space-4)] flex justify-end">
+                <Button variant="primary" size="md" onClick={handleRun} disabled={!canRun}>
+                  Run scan
+                </Button>
               </div>
-
-              {finalRecord.pr_result?.pr_url &&
-                finalRecord.status === "SUCCESS" &&
-                finalRecord.pr_result.action !== "SIMULATED_PR" && (
-                  <a
-                    href={finalRecord.pr_result.pr_url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1.5 text-sm font-medium text-[var(--action-primary)] hover:underline"
-                  >
-                    <GitPullRequest className="w-4 h-4" aria-hidden="true" />
-                    <span>{finalRecord.pr_result.pr_url}</span>
-                    <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
-                  </a>
-                )}
             </div>
           )}
 
-          <Card>
-            <CardHeader>
-              <div>
-                <h2 className="text-base font-semibold text-[var(--text-primary)]">
-                  Pipeline progress
-                </h2>
-                <p className="text-sm text-[var(--text-secondary)]">
-                  {finalRecord ? (
-                    <>
-                      Run <span className="font-code">{finalRecord.id}</span> · Logs are collapsed under each stage.
-                    </>
-                  ) : (
-                    "Start a scan to see live progress across all 6 stages."
-                  )}
-                </p>
-              </div>
-              {finalRecord && <Badge variant="status" status={finalRecord.status} size="sm" />}
-            </CardHeader>
-            <Stepper steps={stepItems} />
-          </Card>
+          {/* After starting: plain vertical 6-stage list with timing & expandable logs */}
+          {started && (
+            <>
+              <ol className="border border-[var(--color-border)] rounded-[var(--radius)] bg-[var(--color-surface)] divide-y divide-[var(--color-border)]">
+                {STAGES.map((stage) => {
+                  const status = stageStatuses[stage.id];
+                  const message = stageMessages[stage.id];
+                  const logs = stageLogs[stage.id] || [];
+                  const duration = stageDurations[stage.id];
+                  const open = Boolean(expandedLogs[stage.id]);
+
+                  return (
+                    <li
+                      key={stage.id}
+                      className="px-[var(--space-4)] py-[var(--space-3)] space-y-[var(--space-1)]"
+                    >
+                      <div className="flex items-center justify-between gap-[var(--space-3)]">
+                        <div className="flex flex-wrap items-center gap-[var(--space-3)] min-w-0">
+                          <span className="text-[length:var(--text-sm)] font-medium text-[var(--color-text)]">
+                            {stage.id}. {stage.title}
+                          </span>
+                          <StatusText status={status} />
+                        </div>
+                        <span className="text-[length:var(--text-xs)] text-[var(--color-text-muted)] font-code tabular-nums shrink-0">
+                          {duration !== undefined ? formatDurationMs(duration) : "—"}
+                        </span>
+                      </div>
+
+                      {message && (
+                        <p className="text-[length:var(--text-xs)] text-[var(--color-text-muted)]">
+                          {message}
+                        </p>
+                      )}
+
+                      {logs.length > 0 && (
+                        <div>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setExpandedLogs((p) => ({ ...p, [stage.id]: !p[stage.id] }))
+                            }
+                            aria-expanded={open}
+                            className="text-[length:var(--text-xs)] text-[var(--color-accent)] hover:underline cursor-pointer"
+                          >
+                            {open ? "Hide logs" : `Show logs (${logs.length})`}
+                          </button>
+                          {open && (
+                            <pre className="mt-[var(--space-2)] p-[var(--space-2)] border border-[var(--color-border)] rounded-[var(--radius)] bg-[var(--color-bg)] font-code text-[length:var(--text-xs)] text-[var(--color-text-muted)] overflow-x-auto max-h-[200px] leading-[var(--leading-code)]">
+                              {logs.join("\n")}
+                            </pre>
+                          )}
+                        </div>
+                      )}
+                    </li>
+                  );
+                })}
+              </ol>
+
+              {/* One clear result and one next action */}
+              {finalRecord && finalKey && (
+                <div
+                  className={`border rounded-[var(--radius)] px-[var(--space-4)] py-[var(--space-3)] flex flex-wrap items-center justify-between gap-[var(--space-3)] ${
+                    finalKey === "blocked" || finalKey === "failed"
+                      ? "border-[var(--color-danger-border)] bg-[var(--color-danger-bg)]"
+                      : finalKey === "needs_review" || finalKey === "drift"
+                      ? "border-[var(--color-warn-border)] bg-[var(--color-warn-bg)]"
+                      : "border-[var(--color-ok-border)] bg-[var(--color-ok-bg)]"
+                  }`}
+                >
+                  <div className="space-y-[var(--space-1)] min-w-0">
+                    <div className="flex flex-wrap items-center gap-[var(--space-2)]">
+                      <StatusText status={finalKey} />
+                      <span className="font-code text-[length:var(--text-xs)] text-[var(--color-text-muted)]">
+                        {finalRecord.id}
+                      </span>
+                    </div>
+                    <p className="text-[length:var(--text-sm)] text-[var(--color-text)]">
+                      {finalKey === "blocked"
+                        ? "Destructive change blocked before PR creation. Review the diff before changing Terraform."
+                        : finalKey === "needs_review"
+                        ? "AI could not produce an automated patch. Review this run manually."
+                        : finalKey === "in_sync"
+                        ? "All checked resources match your Terraform code."
+                        : finalKey === "failed"
+                        ? finalRecord.error || "Scan failed."
+                        : finalKey === "pr_created"
+                        ? "Pull request created and awaiting human approval."
+                        : "Drift detected and simulated pull request prepared."}
+                    </p>
+                  </div>
+
+                  <ButtonLink href={`/reports/${finalRecord.id}`} variant="primary" size="md">
+                    Open run detail
+                  </ButtonLink>
+                </div>
+              )}
+            </>
+          )}
         </div>
       </div>
     </div>
