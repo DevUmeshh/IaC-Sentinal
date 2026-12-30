@@ -1,10 +1,11 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
-import { Check, Save } from "lucide-react";
-import { Badge } from "@/components/ui/Badge";
+import { PageHeader } from "@/components/ui/PageHeader";
+import { FormField } from "@/components/ui/FormField";
 import { Button } from "@/components/ui/Button";
-import { Card, CardHeader } from "@/components/ui/Card";
+import { StatusText } from "@/components/ui/StatusText";
+import { RiskLabel } from "@/components/ui/RiskLabel";
 import { ErrorState } from "@/components/ui/ErrorState";
 import { Skeleton } from "@/components/ui/Skeleton";
 import {
@@ -15,15 +16,9 @@ import {
 } from "@/lib/api";
 import type { ConfigResponse } from "@/lib/types";
 
-function SecretStatus({ configured }: { configured?: boolean }) {
+function SecretLabel({ set }: { set?: boolean }) {
   return (
-    <Badge
-      variant="status"
-      status={configured ? "PASS" : "NOT_RUN"}
-      size="sm"
-    >
-      {configured ? "Configured" : "Not set"}
-    </Badge>
+    <StatusText status={set ? "pass" : "not_run"} label={set ? "Configured" : "Not set"} />
   );
 }
 
@@ -45,10 +40,9 @@ export default function SettingsPage() {
 
   useEffect(() => {
     let active = true;
-    const storedKey = getStoredAdminKey();
-    if (storedKey) {
-      queueMicrotask(() => setAdminKey(storedKey));
-    }
+    const stored = getStoredAdminKey();
+    if (stored) queueMicrotask(() => setAdminKey(stored));
+
     fetchConfig()
       .then((data) => {
         if (!active) return;
@@ -59,7 +53,7 @@ export default function SettingsPage() {
         setLoadError(null);
       })
       .catch((err) => {
-        if (active) setLoadError(err instanceof Error ? err.message : "Failed to load settings.");
+        if (active) setLoadError(err instanceof Error ? err.message : "Could not load settings.");
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -90,7 +84,7 @@ export default function SettingsPage() {
       setOpenaiKey("");
       setGithubToken("");
       setSaved(true);
-      setTimeout(() => setSaved(false), 3500);
+      setTimeout(() => setSaved(false), 3000);
     } catch (err) {
       setSaveError(err instanceof Error ? err.message : "Could not save settings.");
     } finally {
@@ -98,273 +92,193 @@ export default function SettingsPage() {
     }
   };
 
-  if (loading) {
-    return (
-      <div className="space-y-4 max-w-4xl">
-        <Skeleton className="h-8 w-48" />
-        <Skeleton className="h-52 w-full" />
-        <Skeleton className="h-52 w-full" />
-      </div>
-    );
-  }
+  const inputClass =
+    "w-full max-w-[420px] px-[var(--space-3)] py-[var(--space-2)] rounded-[var(--radius)] border border-[var(--color-border)] bg-[var(--color-surface)] text-[length:var(--text-sm)] text-[var(--color-text)]";
 
   return (
-    <div className="space-y-6 max-w-4xl">
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-semibold tracking-tight text-[var(--text-primary)]">
-            Settings
-          </h1>
-          <p className="text-sm text-[var(--text-secondary)] mt-0.5">
-            Configure AI providers, GitHub integration, and review the enforced risk policy.
-          </p>
-        </div>
+    <div className="flex-1 flex flex-col">
+      <PageHeader
+        title="Settings"
+        description="Session settings apply in memory until backend restart. Secrets show only Configured or Not set."
+        action={saved ? <StatusText status="pass" label="Saved" /> : undefined}
+      />
 
-        {saved && (
-          <Badge variant="status" status="PASS" size="md">
-            <Check className="w-3.5 h-3.5" aria-hidden="true" />
-            Saved for current session
-          </Badge>
-        )}
-      </div>
-
-      {loadError && (
-        <ErrorState
-          offline
-          message={loadError}
-          onRetry={() => window.location.reload()}
-        />
-      )}
-
-      {saveError && <ErrorState title="Could not save settings" message={saveError} />}
-
-      <div className="rounded-[8px] border border-[var(--border-default)] bg-[var(--bg-subtle)] px-4 py-3 text-sm text-[var(--text-secondary)]">
-        Changes saved here apply to the running backend process in memory. For permanent
-        configuration, add values to your server <code className="font-code">.env</code> file
-        (see <code className="font-code">.env.example</code>). Secrets are never returned by the API.
-      </div>
-
-      <form onSubmit={handleSave} className="space-y-6">
-        {/* Group 1: AI Provider */}
-        <Card>
-          <CardHeader>
-            <div>
-              <h2 className="text-base font-semibold text-[var(--text-primary)]">
-                AI analysis
-              </h2>
-              <p className="text-sm text-[var(--text-secondary)]">
-                Choose which model explains drift and suggests Terraform patches.
-              </p>
-            </div>
-          </CardHeader>
-          <div className="p-5 grid grid-cols-1 md:grid-cols-2 gap-4">
-            <div className="space-y-1.5">
-              <label htmlFor="settings-provider" className="text-sm font-medium text-[var(--text-primary)] block">
-                Provider
-              </label>
-              <select
-                id="settings-provider"
-                value={llmProvider}
-                onChange={(e) => setLlmProvider(e.target.value)}
-                className="w-full px-3 py-2 rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-surface)] text-sm text-[var(--text-primary)]"
-              >
-                <option value="mock">Simulated (offline mock)</option>
-                <option value="gemini">Google Gemini</option>
-                <option value="openai">OpenAI</option>
-              </select>
-            </div>
-
-            <div className="space-y-1.5">
-              <label htmlFor="settings-model" className="text-sm font-medium text-[var(--text-primary)] block">
-                Model identifier
-              </label>
-              <input
-                id="settings-model"
-                type="text"
-                value={llmModel}
-                onChange={(e) => setLlmModel(e.target.value)}
-                placeholder="gemini-2.5-flash"
-                className="w-full px-3 py-2 rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-surface)] text-sm font-code text-[var(--text-primary)]"
-              />
-            </div>
-
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between gap-2">
-                <label htmlFor="settings-gemini-key" className="text-sm font-medium text-[var(--text-primary)]">
-                  Gemini API key
-                </label>
-                <SecretStatus configured={config?.has_gemini_key} />
-              </div>
-              <input
-                id="settings-gemini-key"
-                type="password"
-                autoComplete="off"
-                value={geminiKey}
-                onChange={(e) => setGeminiKey(e.target.value)}
-                placeholder="Enter a new key to replace"
-                className="w-full px-3 py-2 rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-surface)] text-sm text-[var(--text-primary)]"
-              />
-            </div>
-
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between gap-2">
-                <label htmlFor="settings-openai-key" className="text-sm font-medium text-[var(--text-primary)]">
-                  OpenAI API key
-                </label>
-                <SecretStatus configured={config?.has_openai_key} />
-              </div>
-              <input
-                id="settings-openai-key"
-                type="password"
-                autoComplete="off"
-                value={openaiKey}
-                onChange={(e) => setOpenaiKey(e.target.value)}
-                placeholder="Enter a new key to replace"
-                className="w-full px-3 py-2 rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-surface)] text-sm text-[var(--text-primary)]"
-              />
-            </div>
-          </div>
-        </Card>
-
-        {/* Group 2: GitHub Integration */}
-        <Card>
-          <CardHeader>
-            <div>
-              <h2 className="text-base font-semibold text-[var(--text-primary)]">
-                GitHub integration
-              </h2>
-              <p className="text-sm text-[var(--text-secondary)]">
-                Target repository where validated remediation branches and Pull Requests are opened.
-              </p>
-            </div>
-          </CardHeader>
-          <div className="p-5 grid grid-cols-1 md:grid-cols-2 gap-4">
-            <div className="space-y-1.5">
-              <label htmlFor="settings-repo" className="text-sm font-medium text-[var(--text-primary)] block">
-                Repository (owner/repo)
-              </label>
-              <input
-                id="settings-repo"
-                type="text"
-                value={githubRepo}
-                onChange={(e) => setGithubRepo(e.target.value)}
-                placeholder="owner/repo"
-                className="w-full px-3 py-2 rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-surface)] text-sm font-code text-[var(--text-primary)]"
-              />
-            </div>
-
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between gap-2">
-                <label htmlFor="settings-github-token" className="text-sm font-medium text-[var(--text-primary)]">
-                  GitHub token
-                </label>
-                <SecretStatus configured={config?.has_github_token} />
-              </div>
-              <input
-                id="settings-github-token"
-                type="password"
-                autoComplete="off"
-                value={githubToken}
-                onChange={(e) => setGithubToken(e.target.value)}
-                placeholder="Enter a new token to replace"
-                className="w-full px-3 py-2 rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-surface)] text-sm text-[var(--text-primary)]"
-              />
-            </div>
-
-            <div className="md:col-span-2 text-xs text-[var(--text-secondary)]">
-              Default Terraform workspace:{" "}
-              <span className="font-code text-[var(--text-primary)]">
-                {config?.default_terraform_dir || "Not set"}
-              </span>
-            </div>
-          </div>
-        </Card>
-
-        {/* Group 3: Admin Authentication */}
-        <Card>
-          <CardHeader>
-            <div>
-              <h2 className="text-base font-semibold text-[var(--text-primary)]">
-                Admin access
-              </h2>
-              <p className="text-sm text-[var(--text-secondary)]">
-                Stored only in this browser tab session and sent as{" "}
-                <code className="font-code">X-Admin-Key</code> for write actions.
-              </p>
-            </div>
-            <SecretStatus configured={config?.admin_auth_required} />
-          </CardHeader>
-          <div className="p-5">
-            <label htmlFor="settings-admin-key" className="text-sm font-medium text-[var(--text-primary)] block mb-1.5">
-              Admin key (optional unless server requires it)
-            </label>
-            <input
-              id="settings-admin-key"
-              type="password"
-              autoComplete="off"
-              value={adminKey}
-              onChange={(e) => setAdminKey(e.target.value)}
-              placeholder={
-                config?.admin_auth_required
-                  ? "Required to save changes or delete runs"
-                  : "Not enforced on localhost"
-              }
-              className="w-full max-w-md px-3 py-2 rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-surface)] text-sm text-[var(--text-primary)]"
+      <div className="app-container py-[var(--space-6)]">
+        <div className="max-w-[820px] space-y-[var(--space-6)]">
+          {loadError && (
+            <ErrorState
+              offline
+              message={loadError}
+              onRetry={() => window.location.reload()}
             />
-          </div>
-        </Card>
+          )}
+          {saveError && <ErrorState title="Could not save settings" message={saveError} />}
 
-        {/* Group 4: Enforced Risk Policy (Read-only) */}
-        <Card>
-          <CardHeader>
-            <div>
-              <h2 className="text-base font-semibold text-[var(--text-primary)]">
-                Risk policy
-              </h2>
-              <p className="text-sm text-[var(--text-secondary)]">
-                Enforced deterministically in backend code (not editable from the browser).
-              </p>
+          {loading ? (
+            <div className="border border-[var(--color-border)] rounded-[var(--radius)] bg-[var(--color-surface)] p-[var(--space-4)]">
+              <Skeleton lines={8} />
             </div>
-          </CardHeader>
-          <div className="p-5 space-y-4 text-sm">
-            <div>
-              <div className="text-xs font-medium text-[var(--text-secondary)] mb-2">
-                Critical actions (always quarantined)
-              </div>
-              <div className="flex flex-wrap gap-2">
-                {(config?.critical_actions || []).map((act) => (
-                  <Badge key={act} variant="risk" risk="CRITICAL" size="sm">
-                    {act}
-                  </Badge>
-                ))}
-              </div>
-            </div>
-            <div>
-              <div className="text-xs font-medium text-[var(--text-secondary)] mb-2">
-                High-risk resource types
-              </div>
-              <div className="flex flex-wrap gap-2">
-                {(config?.high_risk_resources || []).map((res) => (
-                  <span
-                    key={res}
-                    className="font-code text-xs px-2.5 py-1 rounded-[6px] bg-[var(--bg-subtle)] border border-[var(--border-default)] text-[var(--text-primary)]"
+          ) : (
+            <form onSubmit={handleSave} className="space-y-[var(--space-6)]">
+              {/* Section: AI */}
+              <section className="space-y-[var(--space-2)]">
+                <h2 className="text-[length:var(--text-sm)] font-semibold text-[var(--color-text)]">
+                  AI analysis
+                </h2>
+                <div className="border border-[var(--color-border)] rounded-[var(--radius)] bg-[var(--color-surface)] px-[var(--space-4)]">
+                  <FormField label="Provider" htmlFor="set-provider">
+                    <select
+                      id="set-provider"
+                      value={llmProvider}
+                      onChange={(e) => setLlmProvider(e.target.value)}
+                      className={inputClass}
+                    >
+                      <option value="mock">Simulated (offline mock)</option>
+                      <option value="gemini">Google Gemini</option>
+                      <option value="openai">OpenAI</option>
+                    </select>
+                  </FormField>
+
+                  <FormField label="Model" htmlFor="set-model">
+                    <input
+                      id="set-model"
+                      type="text"
+                      value={llmModel}
+                      onChange={(e) => setLlmModel(e.target.value)}
+                      className={`${inputClass} font-code`}
+                    />
+                  </FormField>
+
+                  <FormField
+                    label="Gemini API key"
+                    htmlFor="set-gemini"
+                    status={<SecretLabel set={config?.has_gemini_key} />}
                   >
-                    {res}
-                  </span>
-                ))}
-              </div>
-            </div>
-          </div>
-        </Card>
+                    <input
+                      id="set-gemini"
+                      type="password"
+                      autoComplete="off"
+                      value={geminiKey}
+                      onChange={(e) => setGeminiKey(e.target.value)}
+                      placeholder="Leave blank to keep current value"
+                      className={inputClass}
+                    />
+                  </FormField>
 
-        <div className="flex justify-end">
-          <Button type="submit" variant="primary" size="md" disabled={saving || Boolean(loadError)}>
-            <Save className="w-4 h-4" aria-hidden="true" />
-            {saving ? "Saving…" : "Save settings"}
-          </Button>
+                  <FormField
+                    label="OpenAI API key"
+                    htmlFor="set-openai"
+                    status={<SecretLabel set={config?.has_openai_key} />}
+                  >
+                    <input
+                      id="set-openai"
+                      type="password"
+                      autoComplete="off"
+                      value={openaiKey}
+                      onChange={(e) => setOpenaiKey(e.target.value)}
+                      placeholder="Leave blank to keep current value"
+                      className={inputClass}
+                    />
+                  </FormField>
+                </div>
+              </section>
+
+              {/* Section: GitHub */}
+              <section className="space-y-[var(--space-2)]">
+                <h2 className="text-[length:var(--text-sm)] font-semibold text-[var(--color-text)]">
+                  GitHub
+                </h2>
+                <div className="border border-[var(--color-border)] rounded-[var(--radius)] bg-[var(--color-surface)] px-[var(--space-4)]">
+                  <FormField label="Repository" htmlFor="set-repo" hint="Format: owner/repo">
+                    <input
+                      id="set-repo"
+                      type="text"
+                      value={githubRepo}
+                      onChange={(e) => setGithubRepo(e.target.value)}
+                      placeholder="owner/repo"
+                      className={`${inputClass} font-code`}
+                    />
+                  </FormField>
+
+                  <FormField
+                    label="GitHub token"
+                    htmlFor="set-gh-token"
+                    status={<SecretLabel set={config?.has_github_token} />}
+                  >
+                    <input
+                      id="set-gh-token"
+                      type="password"
+                      autoComplete="off"
+                      value={githubToken}
+                      onChange={(e) => setGithubToken(e.target.value)}
+                      placeholder="Leave blank to keep current value"
+                      className={inputClass}
+                    />
+                  </FormField>
+
+                  <FormField label="Terraform directory" hint="Configured via MERIDIAN_TERRAFORM_DIR.">
+                    <span className="font-code text-[length:var(--text-xs)] text-[var(--color-text)]">
+                      {config?.default_terraform_dir || "Not set"}
+                    </span>
+                  </FormField>
+                </div>
+              </section>
+
+              {/* Section: Access & risk policy */}
+              <section className="space-y-[var(--space-2)]">
+                <h2 className="text-[length:var(--text-sm)] font-semibold text-[var(--color-text)]">
+                  Security and policy
+                </h2>
+                <div className="border border-[var(--color-border)] rounded-[var(--radius)] bg-[var(--color-surface)] px-[var(--space-4)]">
+                  <FormField
+                    label="Admin key"
+                    htmlFor="set-admin"
+                    hint="Stored in this tab only as X-Admin-Key."
+                    status={<SecretLabel set={config?.admin_auth_required} />}
+                  >
+                    <input
+                      id="set-admin"
+                      type="password"
+                      autoComplete="off"
+                      value={adminKey}
+                      onChange={(e) => setAdminKey(e.target.value)}
+                      placeholder={config?.admin_auth_required ? "Required" : "Not enforced on localhost"}
+                      className={inputClass}
+                    />
+                  </FormField>
+
+                  <FormField label="Blocked actions" hint="Always blocked before PR creation.">
+                    <div className="flex flex-wrap gap-[var(--space-3)]">
+                      {(config?.critical_actions || []).map((act) => (
+                        <span
+                          key={act}
+                          className="inline-flex items-center gap-[var(--space-2)] font-code text-[length:var(--text-xs)] text-[var(--color-text)]"
+                        >
+                          {act} <RiskLabel risk="CRITICAL" />
+                        </span>
+                      ))}
+                    </div>
+                  </FormField>
+
+                  <FormField label="High-risk types" hint="Enforced in backend code.">
+                    <div className="flex flex-wrap gap-x-[var(--space-3)] gap-y-[var(--space-1)] font-code text-[length:var(--text-xs)] text-[var(--color-text-muted)]">
+                      {(config?.high_risk_resources || []).map((res) => (
+                        <span key={res}>{res}</span>
+                      ))}
+                    </div>
+                  </FormField>
+                </div>
+              </section>
+
+              <div className="flex justify-end">
+                <Button type="submit" variant="primary" size="md" disabled={saving || Boolean(loadError)}>
+                  {saving ? "Saving…" : "Save settings"}
+                </Button>
+              </div>
+            </form>
+          )}
         </div>
-      </form>
+      </div>
     </div>
   );
 }
