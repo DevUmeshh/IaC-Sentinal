@@ -12,6 +12,7 @@ tfplan.json
 # Environment & Secrets
 .env
 .env.*
+!.env.example
 *.pem
 *.key
 credentials.json
