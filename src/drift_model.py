@@ -97,7 +97,10 @@ class ValidationResult(BaseModel):
     """Result of deterministic Terraform validation on proposed changes."""
     format_pass: bool = False
     validate_pass: bool = False
-    plan_pass: bool = False
+    plan_pass: Optional[bool] = None
+    plan_status: str = "not_run"  # "pass" | "fail" | "not_run"
+    validation_mode: str = "static_fallback"  # "terraform_cli" | "static_fallback"
+    fallback_reason: Optional[str] = None
     unexpected_destroy: bool = False
     details: str = ""
     errors: List[str] = Field(default_factory=list)

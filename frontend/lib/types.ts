@@ -58,7 +58,10 @@ export interface LLMRemediationProposal {
 export interface ValidationResult {
   format_pass: boolean;
   validate_pass: boolean;
-  plan_pass: boolean;
+  plan_pass: boolean | null;
+  plan_status?: "pass" | "fail" | "not_run";
+  validation_mode?: "terraform_cli" | "static_fallback";
+  fallback_reason?: string | null;
   unexpected_destroy: boolean;
   details: string;
   errors: string[];

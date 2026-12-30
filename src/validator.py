@@ -63,36 +63,53 @@ class TerraformValidator:
                 )
 
         # 2. Check using Terraform CLI if available, else static HCL verification
+        fallback_reason: Optional[str] = None
         if self.has_terraform_cli:
             fmt_pass, fmt_err = self._run_cli_fmt(workspace)
-            val_pass, val_err = self._run_cli_validate(workspace)
-            plan_pass, plan_err = True, ""  # Dry-run plan in workspace
+            val_pass, val_err, used_fallback, fb_reason = self._run_cli_validate(workspace)
+            validation_mode = "static_fallback" if used_fallback else "terraform_cli"
+            fallback_reason = fb_reason
+            plan_pass: Optional[bool] = None
+            plan_status = "not_run"
         else:
             fmt_pass, fmt_err = self._static_hcl_fmt_check(workspace)
             val_pass, val_err = self._static_hcl_validate_check(workspace)
-            plan_pass, plan_err = True, ""
+            validation_mode = "static_fallback"
+            fallback_reason = "Terraform CLI is not installed in this environment; static HCL syntax checks were run."
+            plan_pass = None
+            plan_status = "not_run"
 
         result.format_pass = fmt_pass
         result.validate_pass = val_pass
         result.plan_pass = plan_pass
+        result.plan_status = plan_status
+        result.validation_mode = validation_mode
+        result.fallback_reason = fallback_reason
 
         if fmt_err:
             result.errors.append(fmt_err)
         if val_err:
             result.errors.append(val_err)
-        if plan_err:
-            result.errors.append(plan_err)
 
+        plan_label = "PASS" if result.plan_pass is True else ("FAIL" if result.plan_pass is False else "NOT RUN")
         if result.is_valid:
-            result.details = "All deterministic validation checks passed (fmt: PASS, validate: PASS, plan: PASS, unexpected_destroy: NO)."
+            result.details = (
+                f"Validation passed ({validation_mode}) — "
+                f"fmt: PASS, validate: PASS, plan: {plan_label}, unexpected_destroy: NO."
+            )
+            if fallback_reason:
+                result.details += f" Note: {fallback_reason}"
         else:
-            result.details = f"Validation failed with {len(result.errors)} errors."
+            result.details = f"Validation failed with {len(result.errors)} error(s) ({validation_mode})."
 
         audit_logger.log_event("VALIDATION_COMPLETED", {
             "is_valid": result.is_valid,
             "format_pass": result.format_pass,
             "validate_pass": result.validate_pass,
             "plan_pass": result.plan_pass,
+            "plan_status": result.plan_status,
+            "validation_mode": result.validation_mode,
+            "fallback_reason": result.fallback_reason,
             "unexpected_destroy": result.unexpected_destroy,
             "errors": result.errors,
         })
@@ -113,23 +130,23 @@ class TerraformValidator:
         except Exception as e:
             return False, f"Error running terraform fmt: {e}"
 
-    def _run_cli_validate(self, workspace: Path) -> tuple[bool, str]:
-        """Execute `terraform validate` via subprocess."""
+    def _run_cli_validate(self, workspace: Path) -> tuple[bool, str, bool, Optional[str]]:
+        """Execute `terraform validate` via subprocess. Returns (passed, err, used_fallback, fallback_reason)."""
         try:
             cmd = [self.terraform_binary, "validate"]
             proc = subprocess.run(cmd, cwd=str(workspace), capture_output=True, text=True, timeout=30)
             if proc.returncode == 0:
-                return True, ""
+                return True, "", False, None
             err = _clean_ansi(proc.stderr or proc.stdout)
             # If the error is only about missing providers (e.g. uninitialized provider in temp sandbox), fallback to static HCL check
             if "Missing required provider" in err or "provider isn't available" in err:
-                audit_logger.log_event("VALIDATION_FALLBACK", {
-                    "reason": "Providers not initialized in ephemeral workspace, falling back to static HCL validation"
-                })
-                return self._static_hcl_validate_check(workspace)
-            return False, f"terraform validate failed: {err}"
+                reason = "Providers are not initialized in the ephemeral sandbox; static HCL validation was used instead."
+                audit_logger.log_event("VALIDATION_FALLBACK", {"reason": reason})
+                ok, fb_err = self._static_hcl_validate_check(workspace)
+                return ok, fb_err, True, reason
+            return False, f"terraform validate failed: {err}", False, None
         except Exception as e:
-            return False, f"Error running terraform validate: {e}"
+            return False, f"Error running terraform validate: {e}", False, None
 
     def _static_hcl_fmt_check(self, workspace: Path) -> tuple[bool, str]:
         """Static syntax and structure parser when Terraform binary is not locally present."""

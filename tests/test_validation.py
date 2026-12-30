@@ -15,6 +15,9 @@ def test_validator_clean_workspace():
     result = validator.validate_workspace(workspace)
     assert result.format_pass is True
     assert result.validate_pass is True
+    assert result.plan_pass is None
+    assert result.plan_status == "not_run"
+    assert result.validation_mode in ("terraform_cli", "static_fallback")
     assert result.unexpected_destroy is False
     assert result.is_valid is True
 
@@ -81,5 +84,35 @@ def test_validator_blocks_empty_patch_from_failed_llm():
     result = validator.validate_workspace(workspace, proposal=failed_proposal)
     assert result.is_valid is False
     assert any("human review" in err.lower() for err in result.errors)
+
+    gen.cleanup_workspace(workspace)
+
+
+def test_validator_reports_static_fallback_on_missing_provider(monkeypatch):
+    import subprocess
+    from src.validator import TerraformValidator
+
+    gen = PatchGenerator()
+    workspace = gen.create_isolated_workspace()
+    validator = TerraformValidator()
+    validator.has_terraform_cli = True
+
+    def fake_run(cmd, *args, **kwargs):
+        if "validate" in cmd:
+            return subprocess.CompletedProcess(
+                cmd, 1, stdout="", stderr="Error: Missing required provider hashicorp/aws"
+            )
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    result = validator.validate_workspace(workspace)
+
+    assert result.format_pass is True
+    assert result.validate_pass is True
+    assert result.plan_pass is None
+    assert result.plan_status == "not_run"
+    assert result.validation_mode == "static_fallback"
+    assert result.fallback_reason is not None
+    assert "not initialized" in result.fallback_reason.lower()
 
     gen.cleanup_workspace(workspace)

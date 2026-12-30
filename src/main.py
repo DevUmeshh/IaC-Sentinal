@@ -139,9 +139,15 @@ def run_pipeline(
         val_table = Table(title="Deterministic Validation Results")
         val_table.add_column("Check", style="cyan")
         val_table.add_column("Status", style="bold")
+        plan_status_text = (
+            "[green]PASS[/green]"
+            if val_result.plan_pass is True
+            else ("[red]FAIL[/red]" if val_result.plan_pass is False else "[yellow]NOT RUN[/yellow]")
+        )
+        val_table.add_row("Validation mode", val_result.validation_mode)
         val_table.add_row("terraform fmt", "[green]PASS[/green]" if val_result.format_pass else "[red]FAIL[/red]")
         val_table.add_row("terraform validate", "[green]PASS[/green]" if val_result.validate_pass else "[red]FAIL[/red]")
-        val_table.add_row("terraform plan", "[green]PASS[/green]" if val_result.plan_pass else "[red]FAIL[/red]")
+        val_table.add_row("terraform plan", plan_status_text)
         val_table.add_row("Unexpected Destroy", "[red]YES (BLOCKED)[/red]" if val_result.unexpected_destroy else "[green]NO[/green]")
         console.print(val_table)
 
