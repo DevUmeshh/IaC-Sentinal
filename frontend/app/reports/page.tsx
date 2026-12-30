@@ -1,310 +1,405 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import {
-  ArrowRight,
-  Clock,
+  ArrowUpDown,
   ExternalLink,
-  Filter,
   GitPullRequest,
+  History,
   Play,
-  RefreshCw,
+  RotateCw,
   Search,
   Trash2,
   X,
 } from "lucide-react";
 import { Badge } from "@/components/ui/Badge";
-import { fetchReports, deleteReport } from "@/lib/api";
-import { PipelineRunRecord } from "@/lib/types";
+import { Button, ButtonLink } from "@/components/ui/Button";
+import { Card, TableContainer } from "@/components/ui/Card";
+import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
+import { EmptyState } from "@/components/ui/EmptyState";
+import { ErrorState } from "@/components/ui/ErrorState";
+import { TableSkeleton } from "@/components/ui/Skeleton";
+import { deleteReport, fetchReports } from "@/lib/api";
+import { formatRunDuration, formatTimestamp } from "@/lib/format";
+import type { PipelineRunRecord } from "@/lib/types";
 
-export default function ReportsListPage() {
+const RISK_ORDER: Record<string, number> = {
+  CRITICAL: 4,
+  HIGH: 3,
+  MEDIUM: 2,
+  LOW: 1,
+};
+
+function RunHistoryContent() {
+  const searchParams = useSearchParams();
+  const initialStatus = searchParams.get("status") || "ALL";
+  const initialRisk = searchParams.get("risk") || "ALL";
+
   const [reports, setReports] = useState<PipelineRunRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [filterRisk, setFilterRisk] = useState<string>("ALL");
-  const [filterStatus, setFilterStatus] = useState<string>("ALL");
-  const [searchQuery, setSearchQuery] = useState<string>("");
-  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
-  const loadReports = async () => {
+  const [searchQuery, setSearchQuery] = useState("");
+  const [riskFilter, setRiskFilter] = useState(initialRisk);
+  const [statusFilter, setStatusFilter] = useState(initialStatus);
+  const [sortBy, setSortBy] = useState<"newest" | "oldest" | "risk">("newest");
+
+  const [deleteTarget, setDeleteTarget] = useState<PipelineRunRecord | null>(null);
+  const [deleting, setDeleting] = useState(false);
+
+  const loadReports = useCallback(async () => {
     try {
-      setLoading(true);
       setError(null);
       const data = await fetchReports();
       setReports(data);
-    } catch (err: any) {
-      setError(err?.message || "Failed to load audit archive.");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to load run history.");
     } finally {
       setLoading(false);
     }
-  };
-
-  useEffect(() => {
-    loadReports();
   }, []);
 
-  const handleDelete = async (id: string) => {
+  useEffect(() => {
+    let active = true;
+    fetchReports()
+      .then((data) => {
+        if (active) {
+          setReports(data);
+          setError(null);
+        }
+      })
+      .catch((err) => {
+        if (active) {
+          setError(err instanceof Error ? err.message : "Failed to load run history.");
+        }
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const handleConfirmDelete = async () => {
+    if (!deleteTarget) return;
+    setDeleting(true);
+    setDeleteError(null);
     try {
-      await deleteReport(id);
-      setReports((prev) => prev.filter((r) => r.id !== id));
-      setConfirmDeleteId(null);
-    } catch (err: any) {
-      setError(err?.message || `Failed to delete report ${id}`);
-      setConfirmDeleteId(null);
+      await deleteReport(deleteTarget.id);
+      setReports((prev) => prev.filter((r) => r.id !== deleteTarget.id));
+      setDeleteTarget(null);
+    } catch (err) {
+      setDeleteError(err instanceof Error ? err.message : "Could not delete run.");
+      setDeleteTarget(null);
+    } finally {
+      setDeleting(false);
     }
   };
 
-  const filtered = reports.filter((r) => {
-    const matchesRisk =
-      filterRisk === "ALL" ||
-      r.drift_report?.overall_risk === filterRisk;
-    const matchesStatus =
-      filterStatus === "ALL" || r.status === filterStatus;
-    const matchesSearch =
-      r.id.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      r.plan_name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      (r.drift_report?.fingerprint || "").toLowerCase().includes(searchQuery.toLowerCase()) ||
-      (r.proposal?.summary || "").toLowerCase().includes(searchQuery.toLowerCase());
-    return matchesRisk && matchesStatus && matchesSearch;
-  });
+  const filtered = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    const list = reports.filter((r) => {
+      const matchRisk = riskFilter === "ALL" || r.drift_report?.overall_risk === riskFilter;
+      const matchStatus = statusFilter === "ALL" || r.status === statusFilter;
+      const matchSearch =
+        !q ||
+        r.id.toLowerCase().includes(q) ||
+        r.plan_name.toLowerCase().includes(q) ||
+        (r.drift_report?.fingerprint || "").toLowerCase().includes(q) ||
+        (r.proposal?.summary || "").toLowerCase().includes(q);
+      return matchRisk && matchStatus && matchSearch;
+    });
+
+    return [...list].sort((a, b) => {
+      if (sortBy === "oldest") return Date.parse(a.created_at) - Date.parse(b.created_at);
+      if (sortBy === "risk") {
+        const ra = RISK_ORDER[a.drift_report?.overall_risk || ""] || 0;
+        const rb = RISK_ORDER[b.drift_report?.overall_risk || ""] || 0;
+        if (rb !== ra) return rb - ra;
+      }
+      return Date.parse(b.created_at) - Date.parse(a.created_at);
+    });
+  }, [reports, riskFilter, statusFilter, searchQuery, sortBy]);
 
   return (
-    <div className="flex-1 p-4 lg:p-8 max-w-[1600px] w-full mx-auto space-y-6">
-      {/* Title */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-white/[0.08] pb-4">
+    <div className="space-y-6">
+      {/* Header */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <div className="text-[10px] font-mono tracking-[0.2em] text-[#71717a] uppercase">
-            AUDIT ARCHIVE // HISTORICAL TELEMETRY
-          </div>
-          <h1 className="text-xl lg:text-2xl font-mono font-bold tracking-tight text-white flex items-center gap-2 mt-1">
-            <span className="w-2 h-5 bg-[#e61919]" />
-            DRIFT DEBRIEFS & AUDIT RECORDS
+          <h1 className="text-2xl font-semibold tracking-tight text-[var(--text-primary)]">
+            Run history
           </h1>
+          <p className="text-sm text-[var(--text-secondary)] mt-0.5">
+            Search, filter, and inspect every previous drift scan and remediation attempt.
+          </p>
         </div>
-
-        <button
-          onClick={loadReports}
-          className="flex items-center gap-1.5 px-3 py-1.5 bg-[#141414] hover:bg-[#1a1a1a] border border-white/10 text-xs font-mono text-[#a1a1aa] hover:text-white transition-colors"
-        >
-          <RefreshCw className="w-3.5 h-3.5" />
-          <span>REFRESH ARCHIVE</span>
-        </button>
+        <div className="flex items-center gap-2">
+          <Button
+            variant="secondary"
+            size="md"
+            onClick={() => {
+              setLoading(true);
+              loadReports();
+            }}
+          >
+            <RotateCw className="w-4 h-4" aria-hidden="true" />
+            Refresh
+          </Button>
+          <ButtonLink href="/pipeline" variant="primary" size="md">
+            <Play className="w-4 h-4" aria-hidden="true" />
+            Run scan
+          </ButtonLink>
+        </div>
       </div>
 
       {error && (
-        <div className="tactical-panel p-3 border-l-4 border-l-[#e61919] bg-[#1a0a0a] font-mono text-xs text-[#ff6666] flex items-center justify-between gap-3">
-          <span>{error}</span>
-          <button
-            type="button"
-            onClick={() => setError(null)}
-            aria-label="Dismiss error"
-            className="text-[#a1a1aa] hover:text-white"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
+        <ErrorState
+          offline
+          message={error}
+          onRetry={() => {
+            setLoading(true);
+            loadReports();
+          }}
+        />
       )}
 
-      {/* Filter and Search Bar */}
-      <div className="tactical-panel p-4 space-y-3">
-        <div className="flex flex-col md:flex-row items-stretch md:items-center justify-between gap-4">
-          <div className="flex items-center gap-2 flex-1 max-w-md bg-[#0a0a0a] border border-white/10 px-3 py-2 text-xs font-mono">
-            <Search className="w-4 h-4 text-[#71717a] shrink-0" />
+      {deleteError && (
+        <ErrorState title="Delete failed" message={deleteError} />
+      )}
+
+      {/* Search, Filter, Sort Controls */}
+      <Card className="p-4">
+        <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-center">
+          <div className="md:col-span-5 relative">
+            <Search
+              className="w-4 h-4 text-[var(--text-secondary)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+              aria-hidden="true"
+            />
             <input
-              type="text"
-              aria-label="Search audit archive"
-              placeholder="Search by Run ID, plan fixture, fingerprint, or resource..."
+              type="search"
+              aria-label="Search runs"
+              placeholder="Search run ID, plan name, or fingerprint…"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              className="bg-transparent border-none outline-none text-white w-full placeholder:text-[#52525b]"
+              className="w-full pl-9 pr-8 py-2 rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-surface)] text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
             />
             {searchQuery && (
               <button
                 type="button"
+                aria-label="Clear search"
                 onClick={() => setSearchQuery("")}
-                aria-label="Clear search query"
-                className="text-[#71717a] hover:text-white"
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
               >
-                <X className="w-3.5 h-3.5" />
+                <X className="w-4 h-4" aria-hidden="true" />
               </button>
             )}
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 text-xs font-mono">
-            <Filter className="w-3.5 h-3.5 text-[#71717a]" />
-            <span className="text-[#71717a] uppercase text-[10px]">RISK:</span>
-            {["ALL", "CRITICAL", "HIGH", "MEDIUM", "LOW"].map((level) => (
-              <button
-                key={level}
-                type="button"
-                onClick={() => setFilterRisk(level)}
-                className={`px-2.5 py-1 text-[11px] border transition-colors ${
-                  filterRisk === level
-                    ? "bg-[#1f1f23] border-white/30 text-white font-bold"
-                    : "bg-[#0d0d0f] border-white/5 text-[#888891] hover:text-white"
-                }`}
-              >
-                {level}
-              </button>
-            ))}
+          <div className="md:col-span-2">
+            <label htmlFor="filter-risk" className="sr-only">
+              Filter by risk
+            </label>
+            <select
+              id="filter-risk"
+              value={riskFilter}
+              onChange={(e) => setRiskFilter(e.target.value)}
+              className="w-full px-3 py-2 rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-surface)] text-sm text-[var(--text-primary)]"
+            >
+              <option value="ALL">All risks</option>
+              <option value="CRITICAL">Critical</option>
+              <option value="HIGH">High</option>
+              <option value="MEDIUM">Medium</option>
+              <option value="LOW">Low</option>
+            </select>
+          </div>
+
+          <div className="md:col-span-3">
+            <label htmlFor="filter-status" className="sr-only">
+              Filter by status
+            </label>
+            <select
+              id="filter-status"
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value)}
+              className="w-full px-3 py-2 rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-surface)] text-sm text-[var(--text-primary)]"
+            >
+              <option value="ALL">All statuses</option>
+              <option value="SUCCESS">Completed</option>
+              <option value="NO_DRIFT">In sync</option>
+              <option value="QUARANTINED">Quarantined</option>
+              <option value="NEEDS_HUMAN_REVIEW">Needs human review</option>
+              <option value="FAILED">Failed</option>
+            </select>
+          </div>
+
+          <div className="md:col-span-2 flex items-center gap-1.5">
+            <ArrowUpDown
+              className="w-4 h-4 text-[var(--text-secondary)] shrink-0"
+              aria-hidden="true"
+            />
+            <label htmlFor="sort-runs" className="sr-only">
+              Sort runs
+            </label>
+            <select
+              id="sort-runs"
+              value={sortBy}
+              onChange={(e) => setSortBy(e.target.value as "newest" | "oldest" | "risk")}
+              className="w-full px-3 py-2 rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-surface)] text-sm text-[var(--text-primary)]"
+            >
+              <option value="newest">Newest</option>
+              <option value="oldest">Oldest</option>
+              <option value="risk">Highest risk</option>
+            </select>
           </div>
         </div>
+      </Card>
 
-        <div className="flex flex-wrap items-center gap-2 text-xs font-mono pt-2 border-t border-white/[0.06]">
-          <span className="text-[#71717a] uppercase text-[10px]">STATUS:</span>
-          {["ALL", "SUCCESS", "QUARANTINED", "FAILED", "NO_DRIFT"].map((st) => (
-            <button
-              key={st}
-              type="button"
-              onClick={() => setFilterStatus(st)}
-              className={`px-2.5 py-1 text-[11px] border transition-colors ${
-                filterStatus === st
-                  ? "bg-[#1f1f23] border-white/30 text-white font-bold"
-                  : "bg-[#0d0d0f] border-white/5 text-[#888891] hover:text-white"
-              }`}
-            >
-              {st}
-            </button>
-          ))}
-        </div>
-      </div>
-
-      {/* Reports List */}
-      <div className="tactical-panel divide-y divide-white/[0.04]">
+      {/* Runs Table */}
+      <Card>
         {loading ? (
-          <div className="p-8 text-center text-xs font-mono text-[#71717a]">
-            Loading audit archive from telemetry store...
-          </div>
+          <TableSkeleton rows={5} />
         ) : reports.length === 0 ? (
-          <div className="p-10 text-center font-mono text-xs space-y-3">
-            <div className="text-white font-bold uppercase tracking-wider">
-              DRIFT DEBRIEF ARCHIVE IS EMPTY
-            </div>
-            <p className="text-[#71717a] max-w-lg mx-auto leading-relaxed">
-              No live or fixture reconciliation runs have been recorded yet. Launch a Live AWS Scan or run an offline Terraform fixture in the Pipeline Orchestrator to generate audit debriefs.
-            </p>
-            <div className="pt-2">
-              <Link
-                href="/pipeline"
-                className="inline-flex items-center gap-2 px-4 py-2 bg-[#e61919] hover:bg-[#c91414] text-white font-bold text-xs tracking-wider uppercase transition-colors"
-              >
-                <Play className="w-3.5 h-3.5" />
-                <span>GO TO PIPELINE RUNNER</span>
-              </Link>
-            </div>
-          </div>
+          <EmptyState
+            icon={<History className="w-5 h-5" aria-hidden="true" />}
+            title="No runs recorded yet"
+            description="Run your first Terraform drift scan to start building history."
+            action={
+              <ButtonLink href="/pipeline" variant="primary" size="sm">
+                Run scan
+              </ButtonLink>
+            }
+          />
         ) : filtered.length === 0 ? (
-          <div className="p-8 text-center text-xs font-mono text-[#71717a]">
-            No drift reports match the current filter criteria.
-          </div>
+          <EmptyState
+            title="No matching runs"
+            description="Try clearing your search query or adjusting the risk and status filters."
+            action={
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => {
+                  setSearchQuery("");
+                  setRiskFilter("ALL");
+                  setStatusFilter("ALL");
+                }}
+              >
+                Clear filters
+              </Button>
+            }
+          />
         ) : (
-          filtered.map((r) => (
-            <div
-              key={r.id}
-              className="p-5 hover:bg-white/[0.02] transition-colors flex flex-col lg:flex-row lg:items-center justify-between gap-4 text-xs font-mono"
-            >
-              <div className="space-y-2 flex-1">
-                <div className="flex flex-wrap items-center gap-2.5">
-                  <span className="font-bold text-white text-sm">{r.id}</span>
-                  <span className="text-[#52525b]">/</span>
-                  <span className="text-[#eaeaea] font-semibold">{r.plan_name}</span>
-                  <Badge status={r.status}>{r.status}</Badge>
-                  {r.drift_report && (
-                    <Badge variant="risk" risk={r.drift_report.overall_risk}>
-                      {r.drift_report.overall_risk}
-                    </Badge>
-                  )}
-                  <span className="text-[10px] text-[#71717a] bg-white/5 px-2 py-0.5 border border-white/5">
-                    PROVIDER: {r.llm_provider.toUpperCase()}
-                  </span>
-                </div>
-
-                <p className="text-[#a1a1aa] text-xs leading-relaxed max-w-3xl">
-                  {r.proposal?.summary ||
-                    `Completed deterministic drift audit for ${r.plan_name}.`}
-                </p>
-
-                <div className="flex flex-wrap items-center gap-4 text-[11px] text-[#71717a]">
-                  <span className="flex items-center gap-1.5">
-                    <Clock className="w-3 h-3" />
-                    {new Date(r.created_at).toLocaleString()}
-                  </span>
-                  <span>|</span>
-                  <span>
-                    FINGERPRINT:{" "}
-                    <code className="text-white">
-                      {r.drift_report?.fingerprint || "none"}
-                    </code>
-                  </span>
-                  <span>|</span>
-                  <span>
-                    DRIFTED RESOURCES:{" "}
-                    <strong className="text-white">
-                      {r.drift_report?.total_resources_drifted || 0}
-                    </strong>
-                  </span>
-                </div>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-3 self-end lg:self-center">
-                {r.pr_result?.pr_url && r.status !== "QUARANTINED" && (
-                  <a
-                    href={r.pr_result.pr_url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="px-3 py-2 bg-[#0c1626] hover:bg-[#132238] border border-[#3b82f6]/40 text-[#60a5fa] font-mono text-xs font-semibold flex items-center gap-1.5 transition-colors"
-                  >
-                    <GitPullRequest className="w-3.5 h-3.5" />
-                    <span>
-                      {r.pr_result.pr_number
-                        ? `PR #${r.pr_result.pr_number}`
-                        : r.pr_result.action}
-                    </span>
-                    <ExternalLink className="w-3.5 h-3.5" />
-                  </a>
-                )}
-                {confirmDeleteId === r.id ? (
-                  <div className="flex items-center gap-1.5 border border-[#e61919]/50 bg-[#1a0a0a] px-2 py-1">
-                    <span className="text-[10px] text-[#ff6666] mr-1">DELETE?</span>
-                    <button
-                      type="button"
-                      onClick={() => handleDelete(r.id)}
-                      className="px-2 py-0.5 bg-[#e61919] text-white text-[10px] font-bold hover:bg-[#c91414]"
-                    >
-                      YES
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setConfirmDeleteId(null)}
-                      className="px-2 py-0.5 bg-[#141414] text-[#a1a1aa] text-[10px] hover:text-white"
-                    >
-                      NO
-                    </button>
-                  </div>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => setConfirmDeleteId(r.id)}
-                    aria-label={`Delete report record ${r.id}`}
-                    title="Delete record"
-                    className="p-2 text-[#71717a] hover:text-[#e61919] hover:bg-white/5 transition-colors"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
-                )}
-                <Link
-                  href={`/reports/${r.id}`}
-                  className="px-3.5 py-2 bg-[#1a1a1a] hover:bg-[#262626] border border-white/10 hover:border-white/20 text-white font-mono text-xs font-semibold tracking-wider flex items-center gap-2 transition-all"
-                >
-                  <span>INSPECT DEBRIEF</span>
-                  <ArrowRight className="w-3.5 h-3.5" />
-                </Link>
-              </div>
-            </div>
-          ))
+          <TableContainer>
+            <table className="w-full text-left border-collapse text-sm">
+              <thead>
+                <tr className="border-b border-[var(--border-default)] bg-[var(--bg-page)] text-xs font-medium text-[var(--text-secondary)]">
+                  <th className="py-2.5 px-5">Run ID</th>
+                  <th className="py-2.5 px-4">Plan</th>
+                  <th className="py-2.5 px-4">Status</th>
+                  <th className="py-2.5 px-4">Risk</th>
+                  <th className="py-2.5 px-4">Drift</th>
+                  <th className="py-2.5 px-4">Duration</th>
+                  <th className="py-2.5 px-4">Started</th>
+                  <th className="py-2.5 px-5 text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[var(--border-default)]">
+                {filtered.map((r) => (
+                  <tr key={r.id} className="hover:bg-[var(--bg-hover)] transition-colors">
+                    <td className="py-3 px-5 font-code text-xs sm:text-sm font-medium text-[var(--text-primary)] whitespace-nowrap">
+                      <Link href={`/reports/${r.id}`} className="hover:underline">
+                        {r.id}
+                      </Link>
+                    </td>
+                    <td className="py-3 px-4 font-code text-xs text-[var(--text-secondary)] max-w-[200px] truncate">
+                      {r.plan_name}
+                    </td>
+                    <td className="py-3 px-4">
+                      <Badge variant="status" status={r.status} size="sm" />
+                    </td>
+                    <td className="py-3 px-4">
+                      {r.drift_report ? (
+                        <Badge variant="risk" risk={r.drift_report.overall_risk} size="sm" />
+                      ) : (
+                        <span className="text-[var(--text-secondary)]">—</span>
+                      )}
+                    </td>
+                    <td className="py-3 px-4 tabular-nums text-[var(--text-primary)]">
+                      {r.drift_report?.total_resources_drifted ?? 0}
+                    </td>
+                    <td className="py-3 px-4 tabular-nums text-[var(--text-secondary)] whitespace-nowrap">
+                      {formatRunDuration(r.created_at, r.completed_at)}
+                    </td>
+                    <td className="py-3 px-4 tabular-nums text-[var(--text-secondary)] whitespace-nowrap">
+                      {formatTimestamp(r.created_at)}
+                    </td>
+                    <td className="py-3 px-5 text-right">
+                      <div className="inline-flex items-center gap-2">
+                        {r.pr_result?.pr_url &&
+                          r.status === "SUCCESS" &&
+                          r.pr_result.action !== "SIMULATED_PR" && (
+                            <a
+                              href={r.pr_result.pr_url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              aria-label={`Open pull request for ${r.id}`}
+                              className="p-1.5 rounded-[6px] text-[var(--action-primary)] hover:bg-[var(--bg-subtle)]"
+                            >
+                              <GitPullRequest className="w-4 h-4" aria-hidden="true" />
+                              <span className="sr-only">
+                                <ExternalLink className="w-3 h-3" />
+                              </span>
+                            </a>
+                          )}
+                        <Link
+                          href={`/reports/${r.id}`}
+                          className="text-sm font-medium text-[var(--action-primary)] hover:underline px-1.5"
+                        >
+                          Open
+                        </Link>
+                        <button
+                          type="button"
+                          aria-label={`Delete run ${r.id}`}
+                          onClick={() => setDeleteTarget(r)}
+                          className="p-1.5 rounded-[6px] text-[var(--text-secondary)] hover:text-[var(--status-critical)] hover:bg-[var(--status-critical-bg)] cursor-pointer transition-colors"
+                        >
+                          <Trash2 className="w-4 h-4" aria-hidden="true" />
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </TableContainer>
         )}
-      </div>
+      </Card>
+
+      <ConfirmDialog
+        open={Boolean(deleteTarget)}
+        title="Delete scan run?"
+        description={
+          deleteTarget
+            ? `This permanently removes ${deleteTarget.id} (${deleteTarget.plan_name}) from run history. This cannot be undone.`
+            : ""
+        }
+        confirmLabel="Delete run"
+        danger
+        busy={deleting}
+        onConfirm={handleConfirmDelete}
+        onCancel={() => setDeleteTarget(null)}
+      />
     </div>
+  );
+}
+
+export default function RunHistoryPage() {
+  return (
+    <Suspense fallback={<TableSkeleton rows={5} />}>
+      <RunHistoryContent />
+    </Suspense>
   );
 }
