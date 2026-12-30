@@ -1,242 +1,134 @@
-# 🛡️ IaC Sentinal — AI-Assisted Terraform Infrastructure Drift Detection & Human-Approved Remediation
+# IaC Sentinal
 
-[![Python 3.11+](https://img.shields.io/badge/python-3.11+-blue.svg)](https://www.python.org/downloads/)
-[![Next.js 16.5](https://img.shields.io/badge/next.js-16.5-black.svg)](https://nextjs.org/)
-[![FastAPI](https://img.shields.io/badge/FastAPI-0.110+-green.svg)](https://fastapi.tiangolo.com/)
-[![Terraform 1.5+](https://img.shields.io/badge/terraform-1.5+-purple.svg)](https://www.terraform.io/)
-[![AWS Free Tier](https://img.shields.io/badge/AWS-EC2%20%7C%20S3%20%7C%20DynamoDB-orange.svg)](https://aws.amazon.com/)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+**AI-assisted Terraform drift detection and human-approved remediation.**
 
-> *"When Reality Drifts from the Plan, Pull It Back into Line."*
+> **Design principle:** The LLM proposes. Validation checks. GitHub reviews. A human approves.
 
-**IaC Sentinal** is an enterprise-grade, human-in-the-loop DevOps automation platform. It continuously detects when live AWS cloud infrastructure drifts out-of-band away from the Terraform manifests describing it, diagnoses root causes using LLM reasoning (**Google Gemini 2.5 Flash** / OpenAI GPT-4o / Offline Mock), synthesizes minimal corrective HCL patches, deterministically validates changes in ephemeral sandboxes, and opens reviewable **GitHub Pull Requests** with idempotency guarantees.
+IaC Sentinal parses Terraform plan JSON (`terraform show -json`), classifies risk deterministically, asks an LLM (**Google Gemini**, **OpenAI**, or an offline **Simulated mock**) for an explanation and patch, stages the candidate change in an isolated temporary directory, runs validation and destructive-change guardrails, and creates (or simulates in dry-run mode) a GitHub Pull Request for human review. It **never** runs `terraform apply`.
 
 ---
 
-## 🌐 Live Production Deployment
+## Screenshots (After Redesign)
 
-| Component | Live URL | Infrastructure |
+### Overview — Light theme (default)
+![Overview light theme](assets/after/01-overview-light.png)
+
+### Overview — Dark theme
+![Overview dark theme](assets/after/06-overview-dark.png)
+
+### Run scan — 3-step flow & 6-stage stepper
+![Run scan page](assets/after/02-run-scan-light.png)
+
+### Run detail — Code vs Cloud & validation checks
+![Run detail page](assets/after/04-run-detail-light.png)
+
+### Run history & Settings
+| Run history | Settings |
+| :---: | :---: |
+| ![Run history](assets/after/03-run-history-light.png) | ![Settings](assets/after/05-settings-light.png) |
+
+---
+
+## What Is Real vs Simulated
+
+| Feature | Real behavior | Fallback / Simulated behavior |
 | :--- | :--- | :--- |
-| **IaC Sentinal Mission Control (UI)** | [**https://iac-sentinal.vercel.app**](https://iac-sentinal.vercel.app) | Vercel Global Edge (Next.js 16.5.1) |
-| **IaC Sentinal API + Terraform Engine** | [**https://api.52.73.115.124.sslip.io/health**](https://api.52.73.115.124.sslip.io/health) | AWS EC2 (`us-east-1`) + Caddy HTTPS + SQLite |
-| **VaultDrop Target SaaS (Monitored App)** | [**https://vaultdrop.52.73.115.124.sslip.io**](https://vaultdrop.52.73.115.124.sslip.io) | AWS EC2 + S3 + DynamoDB ([`DevRushi-engg/vaultdrop`](https://github.com/DevRushi-engg/vaultdrop)) |
+| Plan JSON parsing | Real (`src/plan_parser.py`) — maps `change.before` (live cloud) vs `change.after` (desired Terraform) | Sample fixtures in `tests/fixtures/` are simulated plans |
+| Risk scoring & fingerprinting | Real deterministic rules + 16-char SHA-256 fingerprint (`src/drift_detector.py`) | — |
+| LLM reasoning | Real when `GEMINI_API_KEY` or `OPENAI_API_KEY` is configured | Falls back to deterministic `[Simulated]` mock when `provider=mock` or key is missing |
+| Failed LLM guardrail | Halts as `NEEDS_HUMAN_REVIEW` and blocks PR creation | — |
+| Sandbox patching | Real temporary directory copy with path-traversal check (`src/patch_generator.py`) | — |
+| Validation (`fmt` / `validate`) | Uses `terraform` CLI when installed and providers are initialized | Falls back to static HCL checks and explicitly reports `validation_mode: static_fallback` |
+| Validation (`terraform plan`) | **Not run** inside the uninitialized sandbox | Explicitly reported as `Not run` (`plan_pass: null`) — never faked as pass |
+| GitHub PR creation | Real via GitHub REST API when `dry_run=false` and token + repo are set | Returns `SIMULATED_PR` when `dry_run=true` (default) or credentials are missing |
+| Live AWS scan | Runs `terraform init/plan/show` in an allowlisted server directory | Requires Terraform CLI, AWS credentials, and `MERIDIAN_TERRAFORM_DIR` |
 
 ---
 
-## 🎬 Live Demo & Telemetry Walkthrough
+## Architecture
 
-https://github.com/user-attachments/assets/7b80a17f-9404-4d4a-9f21-d67e3855942a
+- **`frontend/`**: Next.js 16, React 19, Tailwind CSS 4, self-hosted IBM Plex Sans & IBM Plex Mono (`next/font/local`).
+- **`api/`**: FastAPI + WebSocket server + SQLite WAL store (`logs/iac_sentinal.db`).
+- **`src/`**: Standalone Python 6-stage engine (`main.py`, `plan_parser.py`, `drift_detector.py`, `llm_analyzer.py`, `patch_generator.py`, `validator.py`, `github_manager.py`, `audit_logger.py`).
+- **`tests/`**: Automated unit, API, security, and end-to-end tests (`pytest`).
 
-> 📺 **End-to-End Walkthrough**: Real-time telemetry streaming, plan ingestion, AI root-cause diagnosis, automated sandbox validation, and GitHub PR creation.
-
----
-
-## 📸 Mission Control Interface
-
-| 🖥️ Tactical Mission Control Dashboard |
-| :---: |
-| ![IaC Sentinal Mission Control Dashboard](assets/dashboard_preview.png) |
-
-| ⚡ 6-Stage Deterministic Pipeline Orchestrator |
-| :---: |
-| ![IaC Sentinal Pipeline Orchestrator](assets/pipeline_preview.png) |
+See [ANALYSIS.md](ANALYSIS.md) for the Mermaid architecture diagram, stage sequence diagram, endpoint inventory, data model, and viva Q&A.
 
 ---
 
-## 🔑 Core Design Principle
+## Security Controls
 
-$$\text{The LLM Proposes} \longrightarrow \text{Terraform Validates} \longrightarrow \text{GitHub Reviews} \longrightarrow \text{A Human Approves}$$
-
-> ⚠️ **IaC Sentinal never silently modifies production infrastructure.** Every remediation requires deterministic syntax validation, destructive drop guardrails (`QUARANTINED`), and explicit human engineer approval before merge.
+- **Admin authentication**: `POST /api/config`, `DELETE /api/reports/{id}`, `DELETE /api/pipeline/runs/{id}`, `POST /api/pipeline/scan-target`, and non-dry-run `POST /api/drift/create-pr` verify `X-Admin-Key` when `ADMIN_API_KEY` is set (otherwise restricted to localhost callers).
+- **CORS allowlist**: Configured via `CORS_ALLOWED_ORIGINS` (defaults to `http://localhost:3000,http://127.0.0.1:3000`).
+- **Path allowlists**: `plan_json_path` and `terraform_dir` are resolved and checked against `ALLOWED_PLAN_DIRS` and `ALLOWED_TERRAFORM_DIRS` / `MERIDIAN_TERRAFORM_DIR`.
+- **Dry run by default**: Both API (`ScanTargetRequest.dry_run=True`) and UI default to dry-run mode.
+- **Secrets handling**: `GET /api/config` returns only boolean flags; the UI displays only `Configured` or `Not set`.
+- **GitHub Actions safety**: `.github/workflows/meridian-drift.yml` runs only via manual `workflow_dispatch` with `dry_run` defaulting to `true`.
 
 ---
 
-## 🏛️ Hybrid Cloud Architecture (Vercel + AWS EC2)
+## Quick Start
 
-```text
-+-----------------------------------------------------------------------------------------+
-|                   1. FRONTEND: MISSION CONTROL WEB UI (VERCEL EDGE)                     |
-|                        Next.js 16.5.1 (App Router) + Tailwind CSS                       |
-|      https://iac-sentinal.vercel.app — Dashboard, Live Terminal, Diffs & Policies       |
-+-----------------------------------------------------------------------------------------+
-                                           ▲
-                                           │ HTTPS REST + WSS WebSockets (+ Polling Fallback)
-                                           ▼
-+-----------------------------------------------------------------------------------------+
-|                2. BACKEND & ENGINE: AWS EC2 + CADDY HTTPS (us-east-1)                   |
-|                 FastAPI + Uvicorn + Terraform CLI + SQLite (logs/iac_sentinal.db)       |
-|      https://api.52.73.115.124.sslip.io — Orchestration, Live AWS Scan & Audit DB       |
-+-----------------------------------------------------------------------------------------+
-         │                                                                      │
-         │ Runs `terraform plan` against live AWS                               │ Commits & Opens PR
-         ▼                                                                      ▼
-+------------------------------------------+                  +---------------------------+
-|   3. MONITORED TARGET: VAULTDROP SAAS    |                  |     4. GITHUB REST API    |
-|   https://vaultdrop.52.73.115.124.sslip.io|                 |  DevRushi-engg/vaultdrop  |
-|   AWS S3 · DynamoDB · VPC Security Group |                  |  Branch · Commit · PR     |
-+------------------------------------------+                  +---------------------------+
+### Prerequisites
+- Python 3.11+
+- Node.js 20+ and npm
+- Optional: Terraform CLI (for CLI `fmt`/`validate` and live scans)
+
+### Setup
+
+Copy `.env.example` to `.env` and fill in only the values you need:
+
+```powershell
+Copy-Item .env.example .env
 ```
 
----
+Install dependencies (Windows PowerShell):
 
-## 🚀 Key Features
-
-* **1-Click Live AWS Drift Scanning (`POST /api/pipeline/scan-target`)**:
-  * Executes `terraform plan` and `terraform show -json` directly against live AWS resources in the target SaaS workspace (`/opt/vaultdrop-saas/terraform`).
-* **Real GitHub Branch, Commit & PR Automation**:
-  * Fetches the target repo's `.tf` files, creates a deterministic branch (`iac-sentinal/drift-<fingerprint>`), commits the validated HCL fix via GitHub REST API, and opens a real Pull Request—while suppressing duplicate PRs for identical drift signatures.
-* **Real-time Mission Control UI**:
-  * **System Parity Beacon & Bento KPIs**: Live readouts for *Audits Executed*, *Drifted Assets*, *Critical Blocks*, and *Synthesized PRs*.
-  * **Pipeline Orchestrator**: Supports **Live AWS / Target Repo Scan**, **Raw Plan JSON Upload**, and **Bundled Test Fixtures** with live WebSockets + automatic polling fallback.
-  * **Mobile-Responsive Navigation**: Full mobile drawer and inline confirmation/error banners.
-* **Deterministic Risk & Quarantine Guardrails**:
-  * Automatically classifies drift (`LOW`, `MEDIUM`, `HIGH`, `CRITICAL`).
-  * Any `delete` or `replace` action triggers **`QUARANTINED`**, halting PR creation and escalating to human engineers without corrupting `.tf` files.
-* **Persistent SQLite Telemetry & Audit Trail**:
-  * Thread-safe WAL-mode SQLite store (`logs/iac_sentinal.db`) + structured JSONL audit logging (`logs/meridian_audit.jsonl`).
-* **Multi-Provider AI Reasoning**:
-  * Supports **Google Gemini 2.5 Flash**, **OpenAI GPT-4o**, and offline **Deterministic Mock** mode. The LLM never receives AWS credentials.
-
----
-
-## 🎯 Target SaaS Showcase: VaultDrop (`DevRushi-engg/vaultdrop`)
-
-To demonstrate **IaC Sentinal** managing real cloud infrastructure, we built and deployed **VaultDrop**—a live AWS-backed team file vault:
-* **Live App:** [https://vaultdrop.52.73.115.124.sslip.io](https://vaultdrop.52.73.115.124.sslip.io)
-* **AWS Resources (100% Free Tier, `us-east-1`):**
-  * **Amazon S3 (`vaultdrop-storage-189761005684`)**: Object storage with versioning and public access block.
-  * **Amazon DynamoDB (`vaultdrop-file-metadata`)**: Serverless `PAY_PER_REQUEST` audit metadata table.
-  * **AWS VPC & Security Group (`vaultdrop-app-sg`)**: Strict HTTPS (`443`) ingress policy.
-
-### Quick Live Demo Flow
-1. Open **VaultDrop** and upload a file to verify live AWS S3 + DynamoDB storage.
-2. Introduce out-of-band drift in AWS (e.g., modify an S3 bucket tag or add a Security Group rule in the AWS Console).
-3. Open **IaC Sentinal** (`/pipeline`), select **`LIVE AWS / TARGET REPO SCAN`** with **Google Gemini 2.5 Flash**, and click **`START RECONCILIATION`**.
-4. Inspect the AI root-cause diagnosis, sandbox `terraform validate` pass, and the generated GitHub Pull Request on `DevRushi-engg/vaultdrop`.
-5. Run the **`delete_plan.json`** fixture to demonstrate destructive drift **`QUARANTINED`** protection.
-
----
-
-## 📁 Repository Structure
-
-```text
-IaC-Sentinal/
-├── frontend/                   # Next.js 16.5.1 Web Application (Vercel)
-│   ├── app/                    # App Router pages (Dashboard, Pipeline, Reports, Settings)
-│   ├── components/             # Navbar (with mobile drawer), Badges, StatusDot
-│   └── lib/                    # API client (EC2/local routing) & TypeScript types
-├── api/                        # FastAPI Backend Layer (AWS EC2)
-│   ├── main.py                 # FastAPI entrypoint, CORS & WebSocket handlers
-│   ├── index.py                # Serverless ASGI entrypoint
-│   ├── store.py                # Thread-safe SQLite run history & stats store
-│   ├── websocket.py            # WebSocket connection manager
-│   ├── schemas.py              # Pydantic request/response models
-│   └── routes/                 # pipeline (incl. /scan-target), drift, reports, config, upload
-├── src/                        # Core Deterministic Python Engine
-│   ├── main.py                 # CLI orchestrator
-│   ├── config.py               # Environment & risk policy configuration
-│   ├── plan_parser.py          # Terraform plan JSON parser
-│   ├── drift_detector.py       # Risk matrix classifier & SHA256 fingerprinting
-│   ├── drift_model.py          # Core Pydantic data models
-│   ├── llm_analyzer.py         # Gemini / OpenAI / Mock AI reasoning
-│   ├── patch_generator.py      # Ephemeral /tmp sandbox & in-place HCL patcher
-│   ├── validator.py            # terraform fmt/validate & destructive guardrails
-│   ├── github_manager.py       # GitHub branch, commit, PR & duplicate suppression
-│   ├── audit_logger.py         # Structured JSONL audit logger
-│   └── exceptions.py           # Domain exceptions
-├── terraform/                  # Reference Terraform configuration
-├── tests/                      # 41 Automated Unit, API & E2E Tests
-│   ├── fixtures/               # Plan JSON test fixtures
-│   ├── test_store.py           # SQLite persistence & concurrency tests
-│   ├── test_github_manager.py  # GitHub branch/commit/PR & guardrail tests
-│   ├── test_pipeline_api.py    # FastAPI /scan-target & config tests
-│   └── test_*.py               # Parser, detector, LLM, patcher, validator, E2E tests
-├── vercel.json                 # Vercel multi-service configuration
-├── package.json                # Root npm script runner
-└── requirements.txt            # Python dependencies
-```
-
----
-
-## ⚡ Local Setup & Development
-
-### 1. Prerequisites
-* Python 3.11+
-* Node.js 20+ & npm
-* Terraform CLI (1.5+)
-
-### 2. Installation & Environment
-
-```bash
-git clone https://github.com/DevRushi-engg/IaC-Sentinal.git
-cd IaC-Sentinal
-
-# Python virtual environment
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt
-
-# Frontend dependencies
+```powershell
+python -m venv .venv
+.\.venv\Scripts\pip.exe install -r requirements.txt
 npm --prefix frontend install
 ```
 
-Create a local `.env` file (gitignored):
+*(macOS / Linux: use `python3 -m venv .venv && source .venv/bin/activate && pip install -r requirements.txt`.)*
 
-```env
-AWS_ACCESS_KEY_ID=your_aws_access_key
-AWS_SECRET_ACCESS_KEY=your_aws_secret_key
-AWS_DEFAULT_REGION=us-east-1
+### Run locally
 
-GITHUB_TOKEN=your_github_pat
-TARGET_GITHUB_TOKEN=your_target_repo_pat
-GITHUB_REPOSITORY=DevRushi-engg/vaultdrop
-GITHUB_BASE_BRANCH=main
-MERIDIAN_TERRAFORM_DIR=/path/to/vaultdrop-saas/terraform
-
-LLM_PROVIDER=gemini
-GEMINI_API_KEY=your_gemini_api_key
+**Terminal 1 — FastAPI backend (`http://localhost:8000`):**
+```powershell
+.\.venv\Scripts\uvicorn.exe api.main:app --host 127.0.0.1 --port 8000
 ```
 
-### 3. Launch Locally
-
-**Terminal 1 (Backend API):**
-```bash
-source .venv/bin/activate
-uvicorn api.main:app --host 0.0.0.0 --port 8000
+**Terminal 2 — Next.js frontend (`http://localhost:3000`):**
+```powershell
+npm run build
+npm run start
 ```
 
-**Terminal 2 (Frontend UI):**
-```bash
-npm run dev
-```
+*(For hot-reloading UI during development, run `npm run dev` instead.)*
 
-* 🖥️ **Web Interface:** [http://localhost:3000](http://localhost:3000)
-* 📖 **API Docs (Swagger):** [http://localhost:8000/docs](http://localhost:8000/docs)
+- Web UI: `http://localhost:3000`
+- API docs: `http://localhost:8000/docs`
 
----
+### Verification commands
 
-## 🧪 Running Tests & CLI
-
-```bash
-# Run automated test suite (41 tests)
-source .venv/bin/activate
-pytest -v
-
-# Run direct CLI pipeline
-python src/main.py --plan-json tests/fixtures/update_plan.json --dry-run
-python src/main.py --plan-json tests/fixtures/delete_plan.json
+```powershell
+.\.venv\Scripts\pytest.exe -q
+npm run lint
+npm run build
 ```
 
 ---
 
-## 🔒 Security & Safety Guarantees
+## CLI Usage
 
-1. **Zero Cloud Access for AI**: The LLM never receives AWS credentials, session tokens, or direct cloud access.
-2. **Ephemeral Sandbox Protection**: Path-traversal attempts (`../`) are blocked; candidate patches only touch temporary `/tmp/meridian_tf_*` directories.
-3. **Never `apply` Automatically**: Human review is mandatory. All code modifications arrive as reviewable GitHub Pull Requests.
-4. **Deterministic Gatekeeper**: AI output must pass syntax and destructive-drop validation before any Git branch or PR is created.
+```powershell
+.\.venv\Scripts\python.exe src/main.py --plan-json tests/fixtures/update_plan.json --dry-run --llm-provider mock
+.\.venv\Scripts\python.exe src/main.py --plan-json tests/fixtures/delete_plan.json --dry-run --llm-provider mock
+```
 
 ---
 
-## 📄 License
-This project is licensed under the MIT License — see [LICENSE](LICENSE) for details.
+## License
+
+MIT — see [LICENSE](LICENSE).

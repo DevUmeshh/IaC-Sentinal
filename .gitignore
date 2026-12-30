@@ -36,6 +36,7 @@ env/
 .idea/
 .DS_Store
 Thumbs.db
+.chrome-profile-*/
 
 # Agent & Documentation (local only)
 .agents/
