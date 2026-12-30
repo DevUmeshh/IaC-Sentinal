@@ -14,10 +14,18 @@ export type LLMProposalStatus =
   | "UNSAFE"
   | "INSUFFICIENT_CONTEXT";
 
+export type JsonValue =
+  | string
+  | number
+  | boolean
+  | null
+  | JsonValue[]
+  | { [key: string]: JsonValue };
+
 export interface AttributeDifference {
   attribute: string;
-  desired: any;
-  actual: any;
+  desired: JsonValue;
+  actual: JsonValue;
 }
 
 export interface ResourceDrift {
@@ -28,8 +36,8 @@ export interface ResourceDrift {
   drift_type: DriftType;
   risk: RiskLevel;
   differences: AttributeDifference[];
-  before_state?: Record<string, any>;
-  after_state?: Record<string, any>;
+  before_state?: Record<string, JsonValue> | null;
+  after_state?: Record<string, JsonValue> | null;
 }
 
 export interface DriftReport {
@@ -98,7 +106,15 @@ export interface ScanTargetRequest {
 
 export interface PipelineRunRecord {
   id: string;
-  status: "QUEUED" | "RUNNING" | "SUCCESS" | "FAILED" | "NO_DRIFT" | "QUARANTINED" | "BLOCKED";
+  status:
+    | "QUEUED"
+    | "RUNNING"
+    | "SUCCESS"
+    | "FAILED"
+    | "NO_DRIFT"
+    | "QUARANTINED"
+    | "BLOCKED"
+    | "NEEDS_HUMAN_REVIEW";
   created_at: string;
   completed_at?: string;
   plan_name: string;
@@ -118,11 +134,30 @@ export interface ConfigResponse {
   github_repository: string;
   github_base_branch: string;
   pr_branch_prefix: string;
+  default_terraform_dir?: string;
+  admin_auth_required?: boolean;
   has_github_token: boolean;
   has_gemini_key: boolean;
   has_openai_key: boolean;
   high_risk_resources: string[];
   critical_actions: string[];
+}
+
+export interface ConfigUpdatePayload {
+  llm_provider?: string;
+  llm_model?: string;
+  github_repository?: string;
+  github_token?: string;
+  gemini_api_key?: string;
+  openai_api_key?: string;
+}
+
+export interface UploadPlanResponse {
+  filename: string;
+  size: number;
+  format_version: string;
+  terraform_version: string;
+  plan_content: Record<string, JsonValue>;
 }
 
 export interface SystemStats {
@@ -148,5 +183,5 @@ export interface StageUpdatePayload {
   progress: number;
   message: string;
   timestamp: string;
-  data?: Record<string, any>;
+  data?: Record<string, unknown>;
 }

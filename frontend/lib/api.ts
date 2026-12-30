@@ -1,11 +1,46 @@
 import {
   ConfigResponse,
+  ConfigUpdatePayload,
   FixtureInfo,
   PipelineRunRecord,
   PipelineRunRequest,
   ScanTargetRequest,
   SystemStats,
+  UploadPlanResponse,
 } from "./types";
+
+const ADMIN_KEY_STORAGE = "iac-sentinal-admin-key";
+
+export function getStoredAdminKey(): string {
+  if (typeof window === "undefined") return "";
+  try {
+    return window.sessionStorage.getItem(ADMIN_KEY_STORAGE) || "";
+  } catch {
+    return "";
+  }
+}
+
+export function setStoredAdminKey(key: string): void {
+  if (typeof window === "undefined") return;
+  try {
+    if (key.trim()) {
+      window.sessionStorage.setItem(ADMIN_KEY_STORAGE, key.trim());
+    } else {
+      window.sessionStorage.removeItem(ADMIN_KEY_STORAGE);
+    }
+  } catch {
+    // Ignore storage errors in private browsing
+  }
+}
+
+function buildAdminHeaders(extra?: Record<string, string>): Record<string, string> {
+  const headers: Record<string, string> = { ...(extra || {}) };
+  const adminKey = getStoredAdminKey();
+  if (adminKey) {
+    headers["X-Admin-Key"] = adminKey;
+  }
+  return headers;
+}
 
 /**
  * Resolves the base URL for the backend API.
@@ -85,8 +120,12 @@ export async function fetchReport(runId: string): Promise<PipelineRunRecord> {
 export async function deleteReport(runId: string): Promise<void> {
   const res = await fetch(resolveApiUrl(`/api/reports/${runId}`), {
     method: "DELETE",
+    headers: buildAdminHeaders(),
   });
-  if (!res.ok) throw new Error(`Failed to delete report ${runId}`);
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: `Failed to delete report ${runId}` }));
+    throw new Error(err.detail || `Failed to delete report ${runId}`);
+  }
 }
 
 export async function fetchConfig(): Promise<ConfigResponse> {
@@ -95,13 +134,16 @@ export async function fetchConfig(): Promise<ConfigResponse> {
   return res.json();
 }
 
-export async function updateConfig(updates: Partial<ConfigResponse>): Promise<ConfigResponse> {
+export async function updateConfig(updates: ConfigUpdatePayload): Promise<ConfigResponse> {
   const res = await fetch(resolveApiUrl("/api/config"), {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: buildAdminHeaders({ "Content-Type": "application/json" }),
     body: JSON.stringify(updates),
   });
-  if (!res.ok) throw new Error("Failed to update configuration");
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: "Failed to update configuration" }));
+    throw new Error(err.detail || "Failed to update configuration");
+  }
   return res.json();
 }
 
@@ -140,13 +182,13 @@ export async function triggerTargetScan(
 ): Promise<PipelineRunRecord> {
   const res = await fetch(resolveApiUrl("/api/pipeline/scan-target"), {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: buildAdminHeaders({ "Content-Type": "application/json" }),
     body: JSON.stringify({
       target_repo: params.target_repo,
       target_branch: params.target_branch,
       terraform_dir: params.terraform_dir,
       llm_provider: params.llm_provider || "mock",
-      dry_run: params.dry_run ?? false,
+      dry_run: params.dry_run ?? true,
     }),
   });
   if (!res.ok) {
@@ -156,7 +198,7 @@ export async function triggerTargetScan(
   return res.json();
 }
 
-export async function uploadPlanFile(file: File): Promise<any> {
+export async function uploadPlanFile(file: File): Promise<UploadPlanResponse> {
   const formData = new FormData();
   formData.append("file", file);
   const res = await fetch(resolveApiUrl("/api/upload/plan"), {
