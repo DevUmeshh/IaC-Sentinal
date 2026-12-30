@@ -14,9 +14,10 @@ import uuid
 from pathlib import Path
 from typing import Optional
 
-from fastapi import APIRouter, BackgroundTasks, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 
 from src.config import Config
+from api.security import require_admin, validate_plan_json_path, validate_terraform_dir
 from src.drift_detector import DriftDetector
 from src.llm_analyzer import LLMAnalyzer
 from src.patch_generator import PatchGenerator
@@ -402,6 +403,16 @@ async def execute_scan_target_task(run_id: str, request: ScanTargetRequest):
 
 @router.post("/run", response_model=PipelineRunRecord)
 async def run_pipeline_endpoint(request: PipelineRunRequest, background_tasks: BackgroundTasks):
+    if request.plan_json_path:
+        validated_plan_path = validate_plan_json_path(request.plan_json_path)
+        request = request.model_copy(update={"plan_json_path": str(validated_plan_path)})
+    if request.terraform_dir:
+        validated_tf_dir = validate_terraform_dir(request.terraform_dir)
+        request = request.model_copy(update={"terraform_dir": str(validated_tf_dir)})
+    if request.fixture_name:
+        if "/" in request.fixture_name or "\\" in request.fixture_name or ".." in request.fixture_name:
+            raise HTTPException(status_code=400, detail="Invalid fixture_name.")
+
     run_id = f"run-{uuid.uuid4().hex[:8]}"
     plan_label = (
         request.plan_name
@@ -425,7 +436,7 @@ async def run_pipeline_endpoint(request: PipelineRunRequest, background_tasks: B
     return record
 
 
-@router.post("/scan-target", response_model=PipelineRunRecord)
+@router.post("/scan-target", response_model=PipelineRunRecord, dependencies=[Depends(require_admin)])
 async def scan_target_endpoint(request: ScanTargetRequest, background_tasks: BackgroundTasks):
     target_repo = request.target_repo or Config.GITHUB_REPOSITORY or None
     tf_dir_str = request.terraform_dir or Config.MERIDIAN_TERRAFORM_DIR or None
@@ -436,7 +447,7 @@ async def scan_target_endpoint(request: ScanTargetRequest, background_tasks: Bac
             detail="Target Terraform directory is required (provide terraform_dir or configure MERIDIAN_TERRAFORM_DIR).",
         )
 
-    tf_dir = Path(tf_dir_str)
+    tf_dir = validate_terraform_dir(tf_dir_str)
     if not tf_dir.is_dir():
         raise HTTPException(
             status_code=400,
@@ -462,6 +473,7 @@ async def scan_target_endpoint(request: ScanTargetRequest, background_tasks: Bac
         logs=[f"Live target scan queued at {now_iso}"],
     )
     store.add_run(record)
+    request = request.model_copy(update={"terraform_dir": str(tf_dir)})
     background_tasks.add_task(execute_scan_target_task, run_id, request)
     return record
 
@@ -479,7 +491,7 @@ async def get_run(run_id: str):
     return record
 
 
-@router.delete("/runs/{run_id}")
+@router.delete("/runs/{run_id}", dependencies=[Depends(require_admin)])
 async def delete_run(run_id: str):
     success = store.delete_run(run_id)
     if not success:

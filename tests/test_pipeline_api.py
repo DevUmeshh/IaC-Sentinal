@@ -42,6 +42,9 @@ def isolated_store_and_config(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(Config, "LLM_MODEL", "gemini-2.5-flash")
     monkeypatch.setattr(Config, "GEMINI_API_KEY", "")
     monkeypatch.setattr(Config, "OPENAI_API_KEY", "")
+    monkeypatch.setattr(Config, "ADMIN_API_KEY", "")
+    monkeypatch.setattr(Config, "EXTRA_ALLOWED_TERRAFORM_DIRS", [str(tmp_path)])
+    monkeypatch.setattr(Config, "EXTRA_ALLOWED_PLAN_DIRS", [str(tmp_path)])
 
     return isolated_store
 

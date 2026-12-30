@@ -2,8 +2,9 @@
 Historical reports and telemetry statistics router.
 """
 from __future__ import annotations
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from api.schemas import PipelineRunRecord, SystemStats
+from api.security import require_admin
 from api.store import store
 
 router = APIRouter(prefix="/api/reports", tags=["reports"])
@@ -27,7 +28,7 @@ async def get_report(run_id: str):
     return record
 
 
-@router.delete("/{run_id}")
+@router.delete("/{run_id}", dependencies=[Depends(require_admin)])
 async def delete_report(run_id: str):
     success = store.delete_run(run_id)
     if not success:

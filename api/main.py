@@ -15,6 +15,7 @@ from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
+from src.config import Config
 from api.routes.pipeline import router as pipeline_router
 from api.routes.drift import router as drift_router
 from api.routes.reports import router as reports_router
@@ -28,13 +29,13 @@ app = FastAPI(
     version="1.0.0",
 )
 
-# CORS configuration - allow Next.js development server and production
+# CORS configuration - strict origin allowlist
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=Config.CORS_ALLOWED_ORIGINS,
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
+    allow_headers=["Content-Type", "X-Admin-Key", "Authorization"],
 )
 
 # Mount API Routers

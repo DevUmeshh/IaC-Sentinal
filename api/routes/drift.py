@@ -3,10 +3,11 @@ Granular drift operations router for MERIDIAN (Stages 1-6 standalone).
 """
 from __future__ import annotations
 from typing import Any, Dict, Optional
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
 from src.config import Config
+from api.security import require_admin
 from src.drift_detector import DriftDetector
 from src.llm_analyzer import LLMAnalyzer
 from src.patch_generator import PatchGenerator
@@ -79,7 +80,9 @@ async def validate_patch_endpoint(payload: ValidateRequest):
 
 
 @router.post("/create-pr")
-async def create_pr_endpoint(payload: CreatePRRequest):
+async def create_pr_endpoint(payload: CreatePRRequest, request: Request):
+    if not payload.dry_run:
+        require_admin(request)
     try:
         gh_manager = GitHubManager()
         result = gh_manager.create_or_update_pr(

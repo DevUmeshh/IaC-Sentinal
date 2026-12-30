@@ -25,7 +25,7 @@ class ScanTargetRequest(BaseModel):
     target_branch: Optional[str] = Field(default=None, description="Target GitHub base branch")
     terraform_dir: Optional[str] = Field(default=None, description="Local Terraform workspace directory")
     llm_provider: Optional[str] = Field(default="mock", description="AI provider (mock, gemini, openai)")
-    dry_run: bool = Field(default=False, description="Whether to simulate PR creation")
+    dry_run: bool = Field(default=True, description="Whether to simulate PR creation")
 
 
 class PipelineStageUpdate(BaseModel):
@@ -61,6 +61,8 @@ class ConfigResponse(BaseModel):
     github_repository: str
     github_base_branch: str
     pr_branch_prefix: str
+    default_terraform_dir: str = ""
+    admin_auth_required: bool = False
     has_github_token: bool
     has_gemini_key: bool
     has_openai_key: bool

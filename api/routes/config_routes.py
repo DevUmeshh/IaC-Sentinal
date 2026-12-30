@@ -3,9 +3,10 @@ Configuration retrieval and runtime update router for MERIDIAN.
 """
 from __future__ import annotations
 import os
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
 from src.config import Config
 from api.schemas import ConfigResponse, ConfigUpdateRequest
+from api.security import require_admin
 
 router = APIRouter(prefix="/api/config", tags=["config"])
 
@@ -18,6 +19,8 @@ async def get_config():
         github_repository=Config.GITHUB_REPOSITORY,
         github_base_branch=Config.GITHUB_BASE_BRANCH,
         pr_branch_prefix=Config.PR_BRANCH_PREFIX,
+        default_terraform_dir=Config.MERIDIAN_TERRAFORM_DIR,
+        admin_auth_required=bool(Config.ADMIN_API_KEY),
         has_github_token=bool(Config.TARGET_GITHUB_TOKEN or Config.GITHUB_TOKEN),
         has_gemini_key=bool(Config.GEMINI_API_KEY),
         has_openai_key=bool(Config.OPENAI_API_KEY),
@@ -26,7 +29,7 @@ async def get_config():
     )
 
 
-@router.post("", response_model=ConfigResponse)
+@router.post("", response_model=ConfigResponse, dependencies=[Depends(require_admin)])
 async def update_config(update: ConfigUpdateRequest):
     if update.llm_provider:
         Config.LLM_PROVIDER = update.llm_provider

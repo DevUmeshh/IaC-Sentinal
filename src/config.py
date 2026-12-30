@@ -40,6 +40,24 @@ class Config:
     LLM_TEMPERATURE: float = float(os.getenv("LLM_TEMPERATURE", "0.1"))
     LLM_MAX_RETRIES: int = int(os.getenv("LLM_MAX_RETRIES", "3"))
 
+    # Security Settings
+    ADMIN_API_KEY: str = os.getenv("ADMIN_API_KEY", "")
+    CORS_ALLOWED_ORIGINS: List[str] = [
+        origin.strip()
+        for origin in os.getenv("CORS_ALLOWED_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000").split(",")
+        if origin.strip()
+    ]
+    EXTRA_ALLOWED_TERRAFORM_DIRS: List[str] = [
+        p.strip()
+        for p in os.getenv("ALLOWED_TERRAFORM_DIRS", "").split(",")
+        if p.strip()
+    ]
+    EXTRA_ALLOWED_PLAN_DIRS: List[str] = [
+        p.strip()
+        for p in os.getenv("ALLOWED_PLAN_DIRS", "").split(",")
+        if p.strip()
+    ]
+
     # Policy & Risk Mapping
     # Resources that carry inherently high risk on modification
     HIGH_RISK_RESOURCES: Set[str] = {
@@ -76,6 +94,39 @@ class Config:
     def get_github_token(cls) -> str:
         """Resolve GitHub token, preferring target-specific token."""
         return cls.TARGET_GITHUB_TOKEN or cls.GITHUB_TOKEN
+
+    @classmethod
+    def get_allowed_terraform_dirs(cls) -> List[Path]:
+        """Return resolved allowlisted directories for live Terraform scans."""
+        roots: List[Path] = [cls.BASE_DIR / "terraform"]
+        if cls.MERIDIAN_TERRAFORM_DIR:
+            roots.append(Path(cls.MERIDIAN_TERRAFORM_DIR))
+        for raw in cls.EXTRA_ALLOWED_TERRAFORM_DIRS:
+            roots.append(Path(raw))
+        return [r.resolve() for r in roots]
+
+    @classmethod
+    def get_allowed_plan_dirs(cls) -> List[Path]:
+        """Return resolved allowlisted directories for plan JSON file paths."""
+        roots: List[Path] = [cls.BASE_DIR / "tests" / "fixtures", cls.LOGS_DIR, cls.BASE_DIR]
+        for raw in cls.EXTRA_ALLOWED_PLAN_DIRS:
+            roots.append(Path(raw))
+        return [r.resolve() for r in roots]
+
+    @staticmethod
+    def is_path_within_roots(candidate: Path, allowed_roots: List[Path]) -> bool:
+        """Return True only if candidate resolves inside one of allowed_roots."""
+        try:
+            resolved = candidate.resolve()
+        except OSError:
+            return False
+        for root in allowed_roots:
+            try:
+                if resolved == root or resolved.is_relative_to(root):
+                    return True
+            except (ValueError, OSError):
+                continue
+        return False
 
     @classmethod
     def ensure_directories(cls) -> None:
