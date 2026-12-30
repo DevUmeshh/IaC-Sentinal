@@ -156,10 +156,48 @@ class LLMAnalyzer:
         except Exception as e:
             raise LLMAnalysisError(f"OpenAI API request failed: {e}")
 
+    def _format_hcl_value(self, value: Any) -> str:
+        """Format a Python value as an HCL-friendly literal."""
+        if value is None:
+            return "null"
+        if isinstance(value, bool):
+            return "true" if value else "false"
+        if isinstance(value, (int, float)):
+            return str(value)
+        if isinstance(value, str):
+            escaped = value.replace("\\", "\\\\").replace('"', '\\"')
+            return f'"{escaped}"'
+        return json.dumps(value)
+
+    def _build_dynamic_mock_patch(self, resources: list[Any]) -> str:
+        """Build a unified diff dynamically from actual vs desired attribute differences."""
+        hunks: list[str] = [
+            "--- a/terraform/main.tf",
+            "+++ b/terraform/main.tf",
+        ]
+        line_cursor = 1
+        for res in resources:
+            if not res.differences:
+                continue
+            diff_lines: list[str] = []
+            for d in res.differences:
+                attr_key = d.attribute.split(".")[-1]
+                actual_val = self._format_hcl_value(d.actual)
+                desired_val = self._format_hcl_value(d.desired)
+                diff_lines.append(f"-    {attr_key} = {actual_val}")
+                diff_lines.append(f"+    {attr_key} = {desired_val}")
+            count = max(1, len(res.differences))
+            hunks.append(f"@@ -{line_cursor},{count} +{line_cursor},{count} @@ {res.address}")
+            hunks.extend(diff_lines)
+            line_cursor += count + 2
+
+        if len(hunks) <= 2:
+            return ""
+        return "\n".join(hunks) + "\n"
+
     def _generate_mock_response(self, report: DriftReport, relevant_terraform_code: str) -> str:
         """Deterministic mock response generator for offline and CI testing."""
-        resource = report.resources[0] if report.resources else None
-        if not resource:
+        if not report.resources:
             return json.dumps({
                 "status": "INSUFFICIENT_CONTEXT",
                 "summary": "No resource drift found.",
@@ -172,11 +210,16 @@ class LLMAnalyzer:
                 "requires_human_review": False
             })
 
-        if resource.risk == RiskLevel.CRITICAL or "delete" in resource.actions:
+        destructive = [
+            r for r in report.resources
+            if r.risk == RiskLevel.CRITICAL or "delete" in r.actions or "replace" in r.actions
+        ]
+        if destructive or report.overall_risk == RiskLevel.CRITICAL:
+            addresses = ", ".join(r.address for r in (destructive or report.resources))
             return json.dumps({
                 "status": "NEEDS_HUMAN_REVIEW",
-                "summary": f"Destructive change detected on {resource.address}.",
-                "root_cause_hypothesis": "The resource was deleted or marked for destructive replacement in the live environment.",
+                "summary": f"[Simulated] Destructive change detected on {addresses}.",
+                "root_cause_hypothesis": "One or more resources were deleted or marked for destructive replacement in the live environment.",
                 "risk": "CRITICAL",
                 "recommended_action": "Manual review is strictly required before restoring or deleting infrastructure.",
                 "files_to_modify": [],
@@ -185,24 +228,35 @@ class LLMAnalyzer:
                 "requires_human_review": True
             })
 
-        # Tag or Attribute update mock
-        diff_desc = ", ".join(f"{d.attribute}: {d.actual} -> {d.desired}" for d in resource.differences)
-        diff_patch = (
-            f"--- a/terraform/main.tf\n"
-            f"+++ b/terraform/main.tf\n"
-            f"@@ -5,3 +5,3 @@\n"
-            f"-    Environment = \"production\"\n"
-            f"+    Environment = \"development\"\n"
-        )
+        # Build summary and unified diff dynamically across ALL drifted resources
+        resource_summaries = []
+        for r in report.resources:
+            if r.differences:
+                diff_desc = ", ".join(
+                    f"{d.attribute}: {self._format_hcl_value(d.actual)} -> {self._format_hcl_value(d.desired)}"
+                    for d in r.differences
+                )
+            else:
+                diff_desc = f"actions={','.join(r.actions)}"
+            resource_summaries.append(f"{r.address} ({diff_desc})")
+
+        diff_patch = self._build_dynamic_mock_patch(report.resources)
+        has_high_risk = any(r.risk == RiskLevel.HIGH for r in report.resources)
+        status = "NEEDS_HUMAN_REVIEW" if has_high_risk else "PROPOSED"
+
         return json.dumps({
-            "status": "PROPOSED",
-            "summary": f"Configuration drift detected on {resource.address} ({diff_desc or 'attribute mismatch'}).",
-            "root_cause_hypothesis": "Live cloud configuration was modified manually outside of Terraform.",
-            "risk": resource.risk.value,
-            "recommended_action": f"Restore Terraform desired state for {resource.address}.",
-            "files_to_modify": ["terraform/main.tf"],
+            "status": status,
+            "summary": f"[Simulated] Configuration drift detected on {len(report.resources)} resource(s): {'; '.join(resource_summaries)}.",
+            "root_cause_hypothesis": "Live cloud configuration differs from Terraform desired state (likely modified outside Terraform).",
+            "risk": report.overall_risk.value,
+            "recommended_action": (
+                f"High-risk resource drift requires human review before reconciling: {'; '.join(r.address for r in report.resources if r.risk == RiskLevel.HIGH)}."
+                if has_high_risk
+                else f"Review and restore Terraform desired state for {', '.join(r.address for r in report.resources)}."
+            ),
+            "files_to_modify": ["terraform/main.tf"] if diff_patch else [],
             "patch": diff_patch,
-            "confidence": 0.95,
+            "confidence": 0.95 if diff_patch else 0.5,
             "requires_human_review": True
         })
 
