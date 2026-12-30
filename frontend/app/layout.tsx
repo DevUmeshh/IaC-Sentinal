@@ -1,8 +1,9 @@
 import type { Metadata } from "next";
 import localFont from "next/font/local";
+import { Suspense } from "react";
 import "./globals.css";
 import { ThemeProvider } from "@/components/ThemeProvider";
-import { AppShell } from "@/components/nav/AppShell";
+import { TopBar } from "@/components/ui/TopBar";
 
 const ibmPlexSans = localFont({
   src: [
@@ -26,9 +27,9 @@ const ibmPlexMono = localFont({
 });
 
 export const metadata: Metadata = {
-  title: "IaC Sentinal — Terraform Drift Review Console",
+  title: "IaC Sentinal — Terraform drift review",
   description:
-    "Detect Terraform infrastructure drift, review AI-suggested fixes alongside validation results, and approve changes via GitHub Pull Requests.",
+    "Detect Terraform drift, inspect Code vs Cloud diffs alongside validation checks, and review pull requests.",
 };
 
 const themeInitScript = `
@@ -58,9 +59,27 @@ export default function RootLayout({
       <head>
         <script dangerouslySetInnerHTML={{ __html: themeInitScript }} />
       </head>
-      <body>
+      <body className="flex flex-col min-h-[100dvh]">
         <ThemeProvider>
-          <AppShell>{children}</AppShell>
+          <a
+            href="#main-content"
+            className="sr-only focus:not-sr-only focus:fixed focus:top-[var(--space-2)] focus:left-[var(--space-2)] focus:z-50 focus:px-[var(--space-3)] focus:py-[var(--space-2)] focus:rounded-[var(--radius)] focus:bg-[var(--color-accent)] focus:text-[var(--color-accent-fg)]"
+          >
+            Skip to content
+          </a>
+          <Suspense
+            fallback={
+              <header
+                className="border-b border-[var(--color-border)] bg-[var(--color-surface)]"
+                style={{ height: "var(--topbar-height)" }}
+              />
+            }
+          >
+            <TopBar />
+          </Suspense>
+          <main id="main-content" className="flex-1 flex flex-col">
+            {children}
+          </main>
         </ThemeProvider>
       </body>
     </html>

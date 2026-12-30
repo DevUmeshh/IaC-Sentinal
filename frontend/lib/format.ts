@@ -1,4 +1,4 @@
-import type { JsonValue, RiskLevel } from "./types";
+import type { JsonValue, PipelineRunRecord, RiskLevel } from "./types";
 
 /**
  * Formats a Terraform attribute value into readable text (never "[object Object]").
@@ -27,32 +27,118 @@ export function formatDiffValuePretty(value: JsonValue | undefined): string {
   }
 }
 
-export function formatStatusLabel(status: string): string {
+export type CanonicalStatus =
+  | "drift"
+  | "blocked"
+  | "needs_review"
+  | "pr_created"
+  | "in_sync"
+  | "failed"
+  | "running"
+  | "queued"
+  | "skipped"
+  | "pending"
+  | "pass"
+  | "not_run";
+
+/**
+ * Maps a PipelineRunRecord into the single canonical UI status label.
+ * Vocabulary: "Drift", "Blocked", "Needs review", "PR created", "In sync", "Failed".
+ */
+export function getRunStatusKey(run: PipelineRunRecord): CanonicalStatus {
+  const s = run.status.toUpperCase();
+  if (s === "QUARANTINED" || s === "BLOCKED") return "blocked";
+  if (s === "NEEDS_HUMAN_REVIEW") return "needs_review";
+  if (s === "NO_DRIFT") return "in_sync";
+  if (s === "FAILED") return "failed";
+  if (s === "RUNNING") return "running";
+  if (s === "QUEUED") return "queued";
+  if (s === "SUCCESS") {
+    if (run.pr_result?.action === "CREATED_PR") return "pr_created";
+    if (run.pr_result?.action === "SUPPRESSED_DUPLICATE") return "pr_created";
+    return "drift";
+  }
+  return "pending";
+}
+
+export function getStageStatusKey(status: string): CanonicalStatus {
   switch (status.toUpperCase()) {
-    case "SUCCESS":
-      return "Completed";
-    case "NO_DRIFT":
-      return "In sync";
-    case "QUARANTINED":
-      return "Quarantined";
-    case "BLOCKED":
-      return "Blocked";
-    case "NEEDS_HUMAN_REVIEW":
-      return "Needs human review";
-    case "FAILED":
-      return "Failed";
-    case "RUNNING":
-      return "Running";
-    case "QUEUED":
-      return "Queued";
     case "COMPLETED":
-      return "Completed";
+    case "PASS":
+      return "pass";
+    case "QUARANTINED":
+    case "BLOCKED":
+      return "blocked";
+    case "NEEDS_HUMAN_REVIEW":
+      return "needs_review";
+    case "FAILED":
+    case "FAIL":
+      return "failed";
+    case "RUNNING":
+      return "running";
+    case "QUEUED":
+      return "queued";
     case "SKIPPED":
-      return "Skipped";
-    case "PENDING":
-      return "Pending";
+      return "skipped";
+    case "NOT_RUN":
+      return "not_run";
+    case "NO_DRIFT":
+      return "in_sync";
+    case "CREATED_PR":
+    case "PR_CREATED":
+      return "pr_created";
+    case "SUCCESS":
+      return "drift";
     default:
-      return status;
+      return "pending";
+  }
+}
+
+export function formatStatusLabel(status: CanonicalStatus | string): string {
+  const key = (
+    [
+      "drift",
+      "blocked",
+      "needs_review",
+      "pr_created",
+      "in_sync",
+      "failed",
+      "running",
+      "queued",
+      "skipped",
+      "pending",
+      "pass",
+      "not_run",
+    ].includes(status)
+      ? status
+      : getStageStatusKey(status)
+  ) as CanonicalStatus;
+
+  switch (key) {
+    case "drift":
+      return "Drift";
+    case "blocked":
+      return "Blocked";
+    case "needs_review":
+      return "Needs review";
+    case "pr_created":
+      return "PR created";
+    case "in_sync":
+      return "In sync";
+    case "failed":
+      return "Failed";
+    case "running":
+      return "Running";
+    case "queued":
+      return "Queued";
+    case "skipped":
+      return "Skipped";
+    case "pass":
+      return "Pass";
+    case "not_run":
+      return "Not run";
+    default:
+      return "Pending";
   }
 }
 
@@ -112,9 +198,9 @@ export function formatRelativeTime(iso: string): string {
   const secs = Math.round(ms / 1000);
   if (secs < 60) return "Just now";
   const mins = Math.round(secs / 60);
-  if (mins < 60) return `${mins} min ago`;
+  if (mins < 60) return `${mins}m ago`;
   const hrs = Math.round(mins / 60);
-  if (hrs < 24) return `${hrs} hr ago`;
+  if (hrs < 24) return `${hrs}h ago`;
   const days = Math.round(hrs / 24);
   return `${days}d ago`;
 }

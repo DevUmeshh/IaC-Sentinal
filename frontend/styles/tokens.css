@@ -1,0 +1,120 @@
+/* Single source of truth for all IaC Sentinal design tokens.
+   No hex values or one-off sizes belong inside page files. */
+
+:root,
+[data-theme="light"] {
+  --color-bg: #f6f8fa;
+  --color-surface: #ffffff;
+  --color-subtle: #eef1f5;
+  --color-hover: #f2f5f8;
+  --color-border: #d5dce4;
+  --color-border-strong: #b4c0cc;
+
+  --color-text: #17212b;
+  --color-text-muted: #52606d;
+
+  --color-accent: #1f5fbf;
+  --color-accent-hover: #184c9b;
+  --color-accent-fg: #ffffff;
+  --color-accent-soft: #e9f0fb;
+
+  --color-ok: #166b3f;
+  --color-ok-bg: #eaf5ee;
+  --color-ok-border: #a3d4b7;
+
+  --color-warn: #855300;
+  --color-warn-bg: #fdf5e4;
+  --color-warn-border: #e6cb8e;
+
+  --color-danger: #b22e25;
+  --color-danger-bg: #fceceb;
+  --color-danger-border: #e8b3ae;
+  --color-danger-fg: #ffffff;
+
+  --color-diff-add-bg: #e9f5ee;
+  --color-diff-add-text: #125633;
+  --color-diff-del-bg: #fceceb;
+  --color-diff-del-text: #92241d;
+  --color-diff-hunk: #1f5fbf;
+
+  --color-overlay: rgba(23, 33, 43, 0.42);
+  --color-focus: #1f5fbf;
+
+  /* Spacing scale (4 / 8 / 12 / 16 / 24 / 32) */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-6: 24px;
+  --space-8: 32px;
+
+  /* Geometry */
+  --radius: 4px;
+  --border: 1px solid var(--color-border);
+  --topbar-height: 48px;
+  --page-max: 1440px;
+  --pane-list-width: 360px;
+
+  /* Typography */
+  --text-xs: 12px;
+  --text-sm: 13px;
+  --text-base: 14px;
+  --text-md: 16px;
+  --text-lg: 20px;
+  --leading-tight: 1.3;
+  --leading-base: 1.45;
+  --leading-code: 1.5;
+}
+
+[data-theme="dark"] {
+  --color-bg: #0f141a;
+  --color-surface: #161d26;
+  --color-subtle: #1e2733;
+  --color-hover: #232e3c;
+  --color-border: #2e3a48;
+  --color-border-strong: #455466;
+
+  --color-text: #e6edf3;
+  --color-text-muted: #9eabb8;
+
+  --color-accent: #6aa6f8;
+  --color-accent-hover: #86b8fa;
+  --color-accent-fg: #0f141a;
+  --color-accent-soft: #1a2b42;
+
+  --color-ok: #56c98c;
+  --color-ok-bg: #132b1f;
+  --color-ok-border: #265c40;
+
+  --color-warn: #eab450;
+  --color-warn-bg: #2b210f;
+  --color-warn-border: #664b18;
+
+  --color-danger: #f47a70;
+  --color-danger-bg: #321817;
+  --color-danger-border: #6e2f2a;
+  --color-danger-fg: #0f141a;
+
+  --color-diff-add-bg: #132b1f;
+  --color-diff-add-text: #6cd69d;
+  --color-diff-del-bg: #321817;
+  --color-diff-del-text: #f8968e;
+  --color-diff-hunk: #7eb4fa;
+
+  --color-overlay: rgba(0, 0, 0, 0.62);
+  --color-focus: #86b8fa;
+}
+
+/* Comfortable scaling on 4K displays without stretching panes awkwardly */
+@media (min-width: 2400px) {
+  :root {
+    --text-xs: 14px;
+    --text-sm: 15px;
+    --text-base: 16px;
+    --text-md: 19px;
+    --text-lg: 24px;
+    --topbar-height: 56px;
+    --page-max: 1760px;
+    --pane-list-width: 440px;
+  }
+}
